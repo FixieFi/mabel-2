@@ -163,6 +163,10 @@ function cleanExhibitionArtwork(raw) {
     ? raw.palette.filter(colour => typeof colour === "string" && /^#[0-9a-fA-F]{6}$/.test(colour)).slice(0, 3)
     : [];
   const seed = Number(raw.seed);
+  const hasSeparateVoteTracking = Array.isArray(raw.nominatedBy);
+  const legacyNominators = !hasSeparateVoteTracking && source === "visitor-nominated" && Array.isArray(raw.votedBy)
+    ? raw.votedBy.map(item => cleanText(item, 100)).filter(Boolean).slice(0, 200)
+    : [];
   return {
     id: makeId(cleanText(raw.id, 140, title + "-" + (Number.isFinite(seed) ? seed : ""))),
     source,
@@ -188,7 +192,11 @@ function cleanExhibitionArtwork(raw) {
     at: cleanText(raw.at, 40, new Date().toISOString()),
     score: Number.isFinite(Number(raw.score)) ? Number(raw.score) : 0,
     votes: Math.max(0, Number(raw.votes) || 0),
-    votedBy: Array.isArray(raw.votedBy) ? raw.votedBy.map(item => cleanText(item, 100)).filter(Boolean).slice(0, 200) : []
+    votedBy: hasSeparateVoteTracking && Array.isArray(raw.votedBy) ? raw.votedBy.map(item => cleanText(item, 100)).filter(Boolean).slice(0, 200) : [],
+    nominations: Math.max(0, Number(raw.nominations) || legacyNominators.length),
+    nominatedBy: hasSeparateVoteTracking && Array.isArray(raw.nominatedBy)
+      ? raw.nominatedBy.map(item => cleanText(item, 100)).filter(Boolean).slice(0, 200)
+      : legacyNominators
   };
 }
 
@@ -474,6 +482,9 @@ async function reflectEvolvedTrait(env, state) {
 
 function bakingIngredientType(value) {
   const name = String(value || "").toLowerCase();
+  // Treat object descriptions literally: a toy, token, picture, or imitation shaped like food is not pantry food.
+  if (/\b(?:game token|toy|figurine|ornament|sticker|trading card|playing card|button|bead|keyring|keychain|plastic fruit|fake fruit|rubber fruit)\b/.test(name) ||
+      /\b(?:shaped like|in the shape of|picture of|image of|drawing of|printed with|decorated with)\b/.test(name)) return "";
   if (/\b(bolts?|screws?|hardware|metal|nuts?\s+and\s+bolts?)\b/.test(name)) return "";
   if (/\b(egg yolks?|egg whites?|eggs?)\b/.test(name)) return "eggs";
   if (/\b(butter|milk|cream|yogurt)\b/.test(name)) return "dairy";
@@ -1716,20 +1727,22 @@ async function handleSharedWorldEvent(request, env) {
     }
     let candidate = state.artExhibition.candidates.find(item => item && item.id === artwork.id);
     if (!candidate) {
-      candidate = { ...artwork, score: 0, votes: 0, votedBy: [] };
+      candidate = { ...artwork, score: 0, votes: 0, votedBy: [], nominations: 0, nominatedBy: [] };
       state.artExhibition.candidates.push(candidate);
     }
-    candidate.votedBy = Array.isArray(candidate.votedBy) ? candidate.votedBy : [];
-    if (candidate.votedBy.includes(visitorId)) return jsonResponse({ ok: true, alreadyVoted: true });
-    candidate.votedBy.push(visitorId);
-    candidate.votedBy = candidate.votedBy.slice(-200);
-    candidate.votes = Math.max(0, Number(candidate.votes) || 0) + 1;
+    candidate.nominatedBy = Array.isArray(candidate.nominatedBy) ? candidate.nominatedBy : [];
+    if (candidate.nominatedBy.includes(visitorId)) {
+      return jsonResponse({ ok: true, alreadyNominated: true, nominations: Number(candidate.nominations) || 0 });
+    }
+    candidate.nominatedBy.push(visitorId);
+    candidate.nominatedBy = candidate.nominatedBy.slice(-200);
+    candidate.nominations = Math.max(0, Number(candidate.nominations) || 0) + 1;
     candidate.score = (Number(candidate.score) || 0) + 1.5;
     state.artExhibition.candidates.sort((a, b) => b.score - a.score || Date.parse(b.at) - Date.parse(a.at));
     state.artExhibition.candidates = state.artExhibition.candidates.slice(0, 24);
     refreshArtExhibitionWorks(state.artExhibition);
     await saveState(env, state);
-    return jsonResponse({ ok: true, votes: candidate.votes, artworkId: candidate.id });
+    return jsonResponse({ ok: true, nominations: candidate.nominations, artworkId: candidate.id });
   }
   if (kind === "art-reference") {
     const supplied = data.artReference && typeof data.artReference === "object" ? data.artReference : {};
