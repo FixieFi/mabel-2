@@ -132,6 +132,7 @@ const legacySeedInterestIds = new Set([
 let mabel = null;
 let viewedVisitorGiftNoticeKeys = new Set();
 let giftNoticeInProgress = false;
+let sharedGiftNoticeInProgress = false;
 let sharedMabelBrain = null;
 let sharedMabelBrainLoading = false;
 let conversation = [];
@@ -733,6 +734,112 @@ async function flushPendingArtworkFeedback() {
   }
 }
 
+async function compressVisitorPicture(file) {
+  if (!file || !["image/jpeg", "image/png"].includes(String(file.type || "").toLowerCase())) throw new Error("Choose a JPEG or PNG picture.");
+  if (typeof createImageBitmap !== "function") throw new Error("This browser cannot prepare the picture. Try a recent browser.");
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 480 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("The picture could not be prepared.");
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  let image = canvas.toDataURL("image/jpeg", 0.76);
+  if (image.length > 380000) image = canvas.toDataURL("image/jpeg", 0.55);
+  if (image.length > 450000) throw new Error("That picture is still too large. Choose a smaller image.");
+  return image;
+}
+
+function visitorPictureDayKey() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+}
+
+function updateVisitorPictureAvailability() {
+  const form = document.getElementById("visitor-picture-form");
+  const button = document.getElementById("visitor-picture-send");
+  const status = document.getElementById("visitor-picture-status");
+  if (!form || !button) return;
+  const identity = ensureVisitorIdentity();
+  let usedToday = false;
+  try {
+    usedToday = localStorage.getItem("mabel-picture-sent-v1-" + identity.visitorNumber) === visitorPictureDayKey();
+  } catch (error) {}
+  button.disabled = usedToday;
+  if (usedToday && status) status.textContent = "Mabel has received your picture for today. Her reply will appear here.";
+}
+
+async function handleVisitorPictureSubmit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fileInput = document.getElementById("visitor-picture-file");
+  const consent = document.getElementById("visitor-picture-display-consent");
+  const button = document.getElementById("visitor-picture-send");
+  const status = document.getElementById("visitor-picture-status");
+  const file = fileInput && fileInput.files && fileInput.files[0];
+  if (!file) return;
+  const identity = ensureVisitorIdentity();
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Mabel is taking a careful look…";
+  try {
+    const image = await compressVisitorPicture(file);
+    const response = await fetch(MABEL_BRAIN_URL, {
+      method: "POST",
+      headers: MABEL_LIFE_POST_HEADERS,
+      body: JSON.stringify({
+        kind: "visitor-picture",
+        visitorId: identity.visitorId,
+        visitorNumber: identity.visitorNumber,
+        image,
+        mayDisplay: Boolean(consent && consent.checked)
+      })
+    });
+    const result = await response.json().catch(function () { return {}; });
+    if (!response.ok) throw new Error(result.error || "Mabel could not look at that picture just now.");
+    try { localStorage.setItem("mabel-picture-sent-v1-" + identity.visitorNumber, visitorPictureDayKey()); } catch (error) {}
+    form.reset();
+    if (status) status.textContent = "Mabel has looked at your picture. Her reply will arrive in your postbox.";
+    updateVisitorPictureAvailability();
+    await refreshPrivateMailbox();
+    if (result.kept) await refreshSharedMabelBrain();
+  } catch (error) {
+    if (status) status.textContent = error && error.message || "Mabel couldn’t look at that picture just now. Please try again.";
+    if (button) button.disabled = false;
+  }
+}
+
+function updateHomePictures() {
+  const frame = document.getElementById("home-picture-frame");
+  if (!frame) return;
+  frame.replaceChildren();
+  const pictures = sharedMabelBrain && Array.isArray(sharedMabelBrain.homePictures) ? sharedMabelBrain.homePictures : [];
+  if (!pictures.length) {
+    const empty = document.createElement("p");
+    empty.className = "bindle-empty";
+    empty.textContent = "No pictures are framed at home just yet.";
+    frame.appendChild(empty);
+    return;
+  }
+  pictures.slice(0, 12).forEach(function (picture) {
+    const figure = document.createElement("figure");
+    figure.className = "home-picture-frame-item";
+    const image = document.createElement("img");
+    image.src = picture.imageUrl;
+    image.alt = picture.caption || picture.title || "A picture Mabel chose to frame";
+    image.loading = "lazy";
+    figure.appendChild(image);
+    const caption = document.createElement("figcaption");
+    const title = document.createElement("strong");
+    title.textContent = picture.title || "A picture Mabel kept";
+    const detail = document.createElement("span");
+    detail.textContent = picture.reason || picture.caption || "";
+    caption.append(title, detail);
+    figure.appendChild(caption);
+    frame.appendChild(figure);
+  });
+}
+
 function updateMabelPostbox() {
   const list = document.getElementById("mabel-postbox");
   if (!list) return;
@@ -761,6 +868,14 @@ function updateMabelPostbox() {
       const note = document.createElement("p");
       note.textContent = entry.text;
       item.appendChild(note);
+    }
+    if (entry.imageUrl) {
+      const image = document.createElement("img");
+      image.className = "postbox-picture-reply";
+      image.src = entry.imageUrl;
+      image.alt = entry.pictureCaption || "The picture Mabel looked at";
+      image.loading = "lazy";
+      item.appendChild(image);
     }
     const giftStillInBindle = entry.relatedGiftId &&
       [bindle.food, bindle.water, bindle.treasures].some(function (items) {
@@ -827,7 +942,7 @@ function addResearchIdea(candidate) {
     idea = {
       id: candidate.id || "idea-" + Date.now(),
       title: title,
-      question: String(candidate.question || "What might Mabel discover about " + title + "?").trim().slice(0, 220),
+      question: String(candidate.question || "What might Mabel discover about " + title + "?").trim().slice(0, 1200),
       source: candidate.source || "Mabel’s thoughts",
       searchTerm: String(candidate.searchTerm || "").trim().slice(0, 100),
       requestType: candidate.requestType || "",
@@ -846,7 +961,7 @@ function addResearchIdea(candidate) {
     researchIdeas.unshift(idea);
   } else {
     idea.evidence = Math.max(idea.evidence || 1, Number(candidate.evidence) || 1);
-    idea.question = String(candidate.question || idea.question).trim().slice(0, 220);
+    idea.question = String(candidate.question || idea.question).trim().slice(0, 1200);
     if (candidate.searchTerm) idea.searchTerm = String(candidate.searchTerm).trim().slice(0, 100);
     if (candidate.requestType) idea.requestType = candidate.requestType;
     if (candidate.originText || candidate.evidenceText || candidate.reason) {
@@ -996,8 +1111,8 @@ function queueSharedHobbyInterest(interest) {
   const payload = {
     id: String(interest.id || interest.title).slice(0, 100),
     title: String(interest.title).slice(0, 100),
-    question: String(interest.question || "What might Mabel learn by practising " + interest.title + "?").slice(0, 220),
-    reason: String(interest.reason || interest.originText || "This activity kept catching Mabel's attention.").slice(0, 500),
+    question: String(interest.question || "What might Mabel learn by practising " + interest.title + "?").slice(0, 1200),
+    reason: String(interest.reason || interest.originText || "This activity kept catching Mabel's attention.").slice(0, 1600),
     pull: typeof interest.pull === "number" ? interest.pull : 0.5
   };
   const queue = loadSharedHobbySyncQueue();
@@ -1159,7 +1274,7 @@ function bindleItemResonance(item) {
   for (const interest of interests) {
     if (!interest || !(interest.kind === "hobby" || interest.stage === "pursuing" || interest.stage === "growing")) continue;
     const interestWords = (String(interest.title || "").toLowerCase().match(/[a-z]{4,}/g) || []).map(normalizeWord);
-    if (interestWords.some(function (word) { return meaningful.includes(word); }) && Math.random() < 0.78) {
+    if (interestWords.some(function (word) { return meaningful.includes(word); }) && Math.random() < 0.94) {
       return "It connects with Mabel’s growing interest in " + interest.title + ".";
     }
   }
@@ -1179,11 +1294,57 @@ function bindleItemResonance(item) {
   if (item.pleasure >= 0.9 && Math.random() < 0.1) return "It made Mabel unexpectedly happy, so she kept it close.";
   return "";
 }
+async function syncSharedTreasureBox(items) {
+  const values = Array.isArray(items) ? items : [items];
+  const payload = values.filter(Boolean).map(function (item) {
+    const keptAt = item.keptAt || item.at || now();
+    return {
+      id: String(item.id || item.giftId || ("treasure-" + normalizeInterestTitle(item.name) + "-" + keptAt)),
+      name: String(item.name || "A little treasure").slice(0, 100),
+      source: inferBindleItemSource(item),
+      visitorNumber: item.visitorNumber || visitorProfile.visitorNumber || "",
+      keptReason: String(item.keptReason || "").slice(0, 500),
+      keptAt,
+      note: String(item.note || "").slice(0, 240)
+    };
+  });
+  if (!payload.length) return;
+  try {
+    const response = await fetch(MABEL_BRAIN_URL, {
+      method: "POST",
+      headers: MABEL_LIFE_POST_HEADERS,
+      body: JSON.stringify({ kind: "shared-treasure-box", items: payload })
+    });
+    const result = await response.json().catch(function () { return {}; });
+    if (response.ok && Array.isArray(result.treasureBox) && sharedMabelBrain && sharedMabelBrain.sharedBindle) {
+      sharedMabelBrain.sharedBindle.treasureBox = result.treasureBox;
+      updateBindle();
+    }
+  } catch (error) {}
+}
+
+async function migrateLocalTreasureBoxToShared() {
+  if (!bindle || !Array.isArray(bindle.treasureBox) || !sharedMabelBrain?.sharedBindle) return;
+  bindle.treasureBox.forEach(function (item) {
+    if (!item || !item.name) return;
+    if (!item.keptAt) item.keptAt = item.at || now();
+    if (!item.id && !item.giftId) item.id = "treasure-" + normalizeInterestTitle(item.name) + "-" + Date.parse(item.keptAt);
+  });
+  saveBindle();
+  const sharedIds = new Set((sharedMabelBrain.sharedBindle.treasureBox || []).map(function (item) { return String(item.id); }));
+  const legacy = bindle.treasureBox.filter(function (item) {
+    return item && item.name && !sharedIds.has(String(item.id || item.giftId || ""));
+  });
+  if (legacy.length) await syncSharedTreasureBox(legacy);
+}
+
 function moveBindleItemToTreasureBox(item, reason) {
   bindle.treasureBox = Array.isArray(bindle.treasureBox) ? bindle.treasureBox : [];
-  const keptItem = { ...item, source: inferBindleItemSource(item), keptReason: reason, keptAt: now() };
+  const keptAt = now();
+  const keptItem = { ...item, id: String(item.id || item.giftId || ("treasure-" + normalizeInterestTitle(item.name) + "-" + Date.parse(keptAt))), source: inferBindleItemSource(item), keptReason: reason, keptAt };
   bindle.treasureBox.unshift(keptItem);
   bindle.treasureBox = bindle.treasureBox.slice(0, 30);
+  syncSharedTreasureBox(keptItem);
   if (keptItem.source === "visitor") queueTreasureBoxPostboxMail(keptItem, reason);
   if (item && item.giftId && mabel.world && Array.isArray(mabel.world.objects)) {
     const gift = mabel.world.objects.find(function (object) { return object && object.id === item.giftId; });
@@ -3287,8 +3448,8 @@ function updateMindTopics() {
     if (!entry || !entry.title) return;
     const key = canonicalInterestKey(entry.title);
     if (!key || entries.some(function (saved) { return canonicalInterestKey(saved.title) === key; })) return;
-    const questionText = String(entry.question || "").trim().slice(0, 500);
-    const whyText = String(entry.originText || entry.reason || (Array.isArray(entry.events) && entry.events[0] && entry.events[0].text) || "").trim().slice(0, 500);
+    const questionText = String(entry.question || "").trim().slice(0, 1600);
+    const whyText = String(entry.originText || entry.reason || (Array.isArray(entry.events) && entry.events[0] && entry.events[0].text) || "").trim().slice(0, 1600);
     const questionKey = normalizeInterestTitle(questionText);
     const whyKey = normalizeInterestTitle(whyText);
     entries.push({
@@ -3424,7 +3585,10 @@ function updateCrafting() {
   projects.slice(0, 8).forEach(function (project) {
     const item = document.createElement("li"); item.className = "interest-item craft-project";
     const title = document.createElement("strong"); title.className = "interest-title"; title.textContent = project.title || "A mouse-sized invention"; item.appendChild(title);
-    const materials = document.createElement("span"); materials.className = "interest-stage"; materials.textContent = "Using things she found: " + (Array.isArray(project.materials) ? project.materials.join(" + ") : ""); item.appendChild(materials);
+    const projectMaterials = Array.isArray(project.materials) ? project.materials.filter(Boolean) : [];
+    if (projectMaterials.length) {
+      const materials = document.createElement("span"); materials.className = "interest-stage"; materials.textContent = "Using things she found: " + projectMaterials.join(" + "); item.appendChild(materials);
+    }
     const idea = document.createElement("p"); idea.className = "interest-reason"; idea.textContent = project.idea || ""; item.appendChild(idea);
     const stage = document.createElement("span"); stage.className = "interest-stage"; stage.textContent = project.tried ? "Mabel tried making it" : "An idea Mabel wants to try"; item.appendChild(stage);
     list.appendChild(item);
@@ -3698,6 +3862,32 @@ function updateBrain() {
 
 let bakeCheckInProgress = false;
 
+let restCheckInProgress = false;
+
+async function maybeRequestMabelRest() {
+  const brain = sharedMabelBrain;
+  if (!brain || document.visibilityState !== "visible" || restCheckInProgress || Number(brain.needs && brain.needs.rest) >= 0.3) return;
+  const throttleKey = "mabel-rest-check-v1";
+  let lastCheck = 0;
+  try { lastCheck = Number(localStorage.getItem(throttleKey)) || 0; } catch (error) {}
+  if (Date.now() - lastCheck < 20 * 60 * 1000) return;
+  restCheckInProgress = true;
+  try {
+    localStorage.setItem(throttleKey, String(Date.now()));
+    const response = await fetch(MABEL_BRAIN_URL, {
+      method: "POST",
+      headers: MABEL_LIFE_POST_HEADERS,
+      body: JSON.stringify({ kind: "rest" })
+    });
+    const result = await response.json().catch(function () { return {}; });
+    if (response.ok && result.rested) await refreshSharedMabelBrain();
+  } catch (error) {
+    // The next ordinary shared-brain refresh can check again.
+  } finally {
+    restCheckInProgress = false;
+  }
+}
+
 async function maybeRequestMabelBake() {
   if (!sharedMabelBrain || document.visibilityState !== "visible" || bakeCheckInProgress) return;
   const bakingInterest = Array.isArray(sharedMabelBrain.interests) && sharedMabelBrain.interests.some(function (item) {
@@ -3816,6 +4006,7 @@ async function refreshSharedMabelBrain() {
       updateInterests();
       updateMindTopics();
       updateCrafting();
+      updateHomePictures();
       updateArtExhibition();
       window.setTimeout(maybeRequestMabelReading, 0);
     }
@@ -3824,7 +4015,12 @@ async function refreshSharedMabelBrain() {
   } finally {
     sharedMabelBrainLoading = false;
   }
-  window.setTimeout(maybeRequestMabelBake, 0);
+  window.setTimeout(async function () {
+    await maybeRequestMabelRest();
+    await maybeRequestMabelBake();
+    await noticeNextSharedVisitorGift();
+    await migrateLocalTreasureBoxToShared();
+  }, 0);
 }
 
 function updateTodayView() {
@@ -4215,6 +4411,12 @@ function updateBindle() {
   inventory.water = Array.isArray(inventory.water) ? inventory.water : [];
   inventory.treasures = Array.isArray(inventory.treasures) ? inventory.treasures : [];
   inventory.treasureBox = Array.isArray(inventory.treasureBox) ? inventory.treasureBox : [];
+  const sharedKeepsakes = sharedMabelBrain && sharedMabelBrain.sharedBindle && Array.isArray(sharedMabelBrain.sharedBindle.treasureBox)
+    ? sharedMabelBrain.sharedBindle.treasureBox : [];
+  inventory.treasureBox = Array.from(new Map(sharedKeepsakes.concat(inventory.treasureBox).map(function (item) {
+    const identity = item && (item.giftId || item.id) ? String(item.giftId || item.id) : String(item && item.name || "") + "|" + String(item && (item.keptAt || item.at) || "");
+    return [identity, item];
+  })).values()).slice(0, 30);
   inventory.history = Array.isArray(inventory.history) ? inventory.history : [];
   let historyRepaired = false;
   (mabel.world && Array.isArray(mabel.world.objects) ? mabel.world.objects : [])
@@ -4678,6 +4880,14 @@ async function saveVisitorNameChoices() {
     });
     let result = {};
     try { result = await response.json(); } catch (parseError) {}
+    if (!response.ok && response.status === 409) {
+      visitorProfile.publicNameEnabled = false;
+      visitorProfile.publicName = "";
+      if (publicChoice) publicChoice.checked = false;
+      saveVisitorProfile();
+      if (status) status.textContent = "That public name is already being used. Mabel can still remember it privately; choose another public name in About You.";
+      return;
+    }
     if (!response.ok) throw new Error(result.error || "The shared board could not update your older notes.");
     try { localStorage.removeItem(visitorBoardLastFetchStorageKey); } catch (error) {}
     await loadVisitorBoard({ force: true });
@@ -4966,15 +5176,89 @@ function addVisitorProfileNote(listName, value) {
   saveVisitorProfile();
 }
 
+function appendVisitorNameConsent(parent, suppliedName) {
+  if (!parent || !suppliedName) return;
+  const name = String(suppliedName).trim().slice(0, 32);
+  const card = document.createElement("section");
+  card.className = "visitor-name-consent";
+  card.setAttribute("aria-live", "polite");
+  const title = document.createElement("strong");
+  title.textContent = "A name for Mabel to remember";
+  const copy = document.createElement("p");
+  copy.textContent = "You shared the name “" + name + "”. Would you like Mabel to use it in private conversations? This will not change your username or public noticeboard name.";
+  card.append(title, copy);
+
+  function showMessage(text) {
+    card.replaceChildren(title);
+    const message = document.createElement("p");
+    message.textContent = text;
+    card.appendChild(message);
+  }
+  function askPublicChoice() {
+    card.replaceChildren(title);
+    const question = document.createElement("p");
+    question.textContent = "Would you also like “" + name + "” shown beside your notes on the public Visitors’ noticeboard? You can change this later in About You.";
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "visitor-name-consent-button";
+    yes.textContent = "Yes, show it publicly";
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "visitor-name-consent-button secondary";
+    no.textContent = "Keep it private";
+    yes.addEventListener("click", async function () {
+      const input = document.getElementById("visitor-name-choice");
+      const checkbox = document.getElementById("visitor-public-name");
+      if (input) input.value = name;
+      if (checkbox) checkbox.checked = true;
+      await saveVisitorNameChoices();
+      if (visitorProfile.publicNameEnabled) showMessage("Saved. Mabel can use your name, and it will appear publicly on your noticeboard notes.");
+      else showMessage("Mabel will remember your name privately. That public name is already in use; you can choose another in About You.");
+    });
+    no.addEventListener("click", async function () {
+      const input = document.getElementById("visitor-name-choice");
+      const checkbox = document.getElementById("visitor-public-name");
+      if (input) input.value = name;
+      if (checkbox) checkbox.checked = false;
+      await saveVisitorNameChoices();
+      showMessage("Saved. Mabel will use your name privately; the public board will show your visitor number.");
+    });
+    card.append(question, yes, no);
+  }
+
+  const yes = document.createElement("button");
+  yes.type = "button";
+  yes.className = "visitor-name-consent-button";
+  yes.textContent = "Yes, Mabel may remember it";
+  const no = document.createElement("button");
+  no.type = "button";
+  no.className = "visitor-name-consent-button secondary";
+  no.textContent = "Keep using my visitor number";
+  yes.addEventListener("click", function () {
+    visitorProfile.visitorName = name;
+    addVisitorProfileNote("facts", "Visitor’s name is " + name + ".");
+    saveVisitorProfile();
+    updateVisitorProfile();
+    askPublicChoice();
+  });
+  no.addEventListener("click", function () {
+    showMessage("No problem. Mabel will keep using your visitor number.");
+  });
+  card.append(yes, no);
+  parent.appendChild(card);
+}
+
 function captureVisitorFacts(message) {
   const beforeCount = visitorProfile.facts.length;
   const text = String(message || "");
-  const nameMatch = text.match(/\b(?:my name is|my name's|call me)\s+([A-Za-zÀ-ÖØ-öø-ÿ'-]{2,32})\b/i);
-  if (nameMatch && !/^(not|just|anonymous|visitor|mabel)$/i.test(nameMatch[1])) {
-    visitorProfile.visitorName = nameMatch[1].trim().slice(0, 32);
-    addVisitorProfileNote("facts", "Visitor’s name is " + visitorProfile.visitorName + ".");
-    saveVisitorProfile();
+  const nameOriginMatch = text.match(/\bmy name (?:is )?short for\s+([A-Za-zÀ-ÖØ-öø-ÿ'-]{2,32})\b/i);
+  if (nameOriginMatch && visitorProfile.visitorName) {
+    addVisitorProfileNote("facts", "Visitor’s name " + visitorProfile.visitorName + " is short for " + nameOriginMatch[1] + ".");
   }
+  const nameMatch = nameOriginMatch ? null : text.match(/\b(?:my name is|my name's|call me)\s+([A-Za-zÀ-ÖØ-öø-ÿ'-]{2,32})\b/i);
+  const candidateName = nameMatch && !/^(not|just|anonymous|visitor|mabel|short)$/i.test(nameMatch[1])
+    ? nameMatch[1].trim().slice(0, 32) : "";
+  const isNameOnly = /^(?:my name (?:is|was)|my name's|call me)\s+[A-Za-zÀ-ÖØ-öø-ÿ'-]+(?:\s+for\s+[A-Za-zÀ-ÖØ-öø-ÿ'-]+)?[.!?\s]*$/i.test(text);
   const ageMatch = text.match(/\b(?:my age is|i am|i'm|im)\s+(\d{1,3})(?=\s*(?:years? old|yrs? old|[.!?,;]|$))/i);
   if (ageMatch) {
     const age = Number(ageMatch[1]);
@@ -5001,6 +5285,7 @@ function captureVisitorFacts(message) {
     if (appearanceMatch) addVisitorProfileNote("facts", formatVisitorFact(appearanceMatch[0].trim()));
   });
   if (visitorProfile.facts.length !== beforeCount) updateVisitorProfile();
+  return { candidateName: candidateName && candidateName.toLowerCase() !== String(visitorProfile.visitorName || "").toLowerCase() ? candidateName : "", nameOrigin: nameOriginMatch ? nameOriginMatch[1] : "", isNameOnly };
 }
 
 function formatVisitorFact(value) {
@@ -5206,7 +5491,7 @@ function updateResearchIdeas() {
     const relatedSpark = sparks.find(function (spark) {
       return spark && (spark.id === idea.id || normalizeInterestTitle(spark.title) === normalizeInterestTitle(idea.title));
     });
-    const originText = String(idea.originText || (relatedSpark && (relatedSpark.originText || relatedSpark.reason)) || "a thought Mabel wanted to return to").trim().slice(0, 500);
+    const originText = String(idea.originText || (relatedSpark && (relatedSpark.originText || relatedSpark.reason)) || "a thought Mabel wanted to return to").trim().slice(0, 1600);
     const originType = String(idea.originType || (relatedSpark && relatedSpark.source) || idea.source || "Mabel’s thoughts").toLowerCase();
     const originLabel = originType === "conversation" ? "a conversation"
       : originType === "visitor-board" ? "a Visitors’ board note"
@@ -5472,6 +5757,7 @@ function shouldResearchArtworkReference(subject) {
 
 function queueArtworkReferenceResearch(message, options) {
   options = options || {};
+  if (isVisitorPortraitRequest(message)) return null;
   const subject = requestedArtworkDescriptionSubject(message);
   if (!subject || !shouldResearchArtworkReference(subject)) return null;
   const savedReference = findSharedArtReference(subject);
@@ -5512,7 +5798,8 @@ function isVisitorPortraitRequest(message) {
   return /\b(?:portrait|picture|drawing|painting|image|sketch)\s+of\s+(?:me|myself|the visitor|your visitor)\b/i.test(text) ||
     /\b(?:draw|sketch|paint|illustrate)\s+(?:me|myself)\s+(?:as|with|wearing|in)\b/i.test(text) ||
     /\b(?:draw|sketch|paint|illustrate)\s+me\s+(?:a|an)\s+(?:portrait|picture|drawing|painting|image|sketch)\b/i.test(text) ||
-    /\b(?:draw|sketch|paint|illustrate)\s+me\s*[.!?]*$/i.test(text);
+    /\b(?:draw|sketch|paint|illustrate)\s+me\s*[.!?]*$/i.test(text) ||
+    /\b(?:draw|sketch|paint|illustrate)\s+(?:a|an|the)\s+(?:woman|man|person|lady|gentleman)\b/i.test(text);
 }
 
 function visitorAppearanceDetails(message) {
@@ -6091,7 +6378,7 @@ async function handleVisitorMessage() {
   if (chatStatusElement) chatStatusElement.textContent = "";
 
   try {
-    captureVisitorFacts(message);
+    const nameCapture = captureVisitorFacts(message);
     replyElement.textContent = "Mabel is listening...";
     let currentBoardContext = [];
     if (asksAboutBoard) {
@@ -6139,7 +6426,11 @@ async function handleVisitorMessage() {
           facts: visitorProfile.facts.slice(0, 12).map(function (fact) { return fact.text; })
         },
         visitorName: visitorProfile.visitorName || "",
-        replyGuidance: explicitResearchRequest
+        replyGuidance: nameCapture.nameOrigin
+          ? "The visitor is clarifying their already shared name: it is short for “" + nameCapture.nameOrigin + "”. Use their established name from visitorProfile, never mistake the word “short” for their name, and answer only this clarification."
+          : nameCapture.candidateName
+          ? "The visitor has shared the name “" + nameCapture.candidateName + "”. Acknowledge it naturally and directly. Do not turn the name itself into a hobby, spark, or unrelated interest. The page will ask them separately whether Mabel may remember it privately and whether it may be public."
+          : explicitResearchRequest
           ? "Answer this one visitor message directly and warmly in a complete, self-contained reply. They asked you to research “" + explicitResearchRequest.title + "”. Say you will look into it; do not claim findings before the Library search returns. Do not ask a question or expect another message."
           : asksAboutBoard
           ? "The visitor is asking about the shared Visitors’ noticeboard. Use the supplied current visitor-board-note memories to answer about the actual notes currently there. Mention a specific note or say plainly that the board is empty/unavailable if none were supplied. Do not invent a note, confuse the sign-off with a verified identity, or repeatedly bring the board up when it was not asked about. Answer this one message directly and do not ask a follow-up question."
@@ -6202,12 +6493,13 @@ async function handleVisitorMessage() {
     growVisitorBond(1.5, "a thoughtful chat");
 
     replyElement.textContent = parsedReply.text;
-    if (data.spark) {
+    if (nameCapture.candidateName) appendVisitorNameConsent(replyElement, nameCapture.candidateName);
+    if (!nameCapture.isNameOnly && data.spark) {
       recordSpark({ ...data.spark, grounded: true, source: "conversation", evidenceText: message + " " + parsedReply.text + " " + parsedReply.desireText });
-    } else if (inlineSpark) {
+    } else if (!nameCapture.isNameOnly && inlineSpark) {
       recordSpark({ ...inlineSpark, grounded: true, evidenceText: message + " " + parsedReply.text + " " + parsedReply.desireText });
     }
-    if (parsedReply.desireText) await addDesireFromReflection(parsedReply.desireText);
+    if (parsedReply.desireText && !nameCapture.isNameOnly) await addDesireFromReflection(parsedReply.desireText);
 
     let requestedArtwork = null;
     if (isArtworkRequest(message)) {
@@ -6380,6 +6672,63 @@ function personalizeGiftReaction(reply, gift) {
 
 function isUncleanWater(name) {
   return /\b(?:dirty|muddy|murky|stagnant|cloudy)\b/i.test(String(name || ""));
+}
+
+async function noticeNextSharedVisitorGift() {
+  if (!sharedMabelBrain || document.visibilityState !== "visible" || sharedGiftNoticeInProgress) return;
+  const items = sharedMabelBrain.sharedBindle && Array.isArray(sharedMabelBrain.sharedBindle.items)
+    ? sharedMabelBrain.sharedBindle.items : [];
+  const nowMs = Date.now();
+  const gift = items.filter(function (item) {
+    const createdAt = Date.parse(item && item.at || "");
+    return item && item.source === "visitor" && !item.noticedAt && item.status === "waiting" &&
+      Number.isFinite(createdAt) && nowMs - createdAt >= 5 * 60 * 1000;
+  }).sort(function (a, b) { return Date.parse(a.at || 0) - Date.parse(b.at || 0); })[0];
+  if (!gift) return;
+
+  sharedGiftNoticeInProgress = true;
+  let note = "Mabel turns the " + gift.name + " over carefully, noticing its shape and wondering what journey brought it here.";
+  try {
+    try {
+      const response = await fetch(MABEL_AI_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event: "During a quiet moment in her own day, Mabel notices a visitor gift: " + gift.name + ". React to this exact object with one specific detail and a small feeling or curiosity. Do not say only that a visitor left it.",
+          eventDetails: { kind: "shared-visitor-gift", object: gift.name, giftKind: gift.kind },
+          needs: sharedMabelBrain.needs || mabel.needs,
+          mood: sharedMabelBrain.mood || mabel.now.mood,
+          activity: "noticing something on the shared bindle shelf",
+          interests: sharedMabelBrain.interests || [],
+          memories: sharedMabelBrain.lifeLog ? sharedMabelBrain.lifeLog.slice(0, 5).map(function (entry) { return entry.text; }) : []
+        })
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const parsed = separateSparkMarker(normalizeMabelReply(data));
+        if (parsed.text) note = personalizeGiftReaction(parsed.text, { ...gift, source: "visitor" });
+      }
+    } catch (error) {}
+    const response = await fetch(MABEL_BRAIN_URL, {
+      method: "POST",
+      headers: MABEL_LIFE_POST_HEADERS,
+      body: JSON.stringify({ kind: "shared-gift-noticed", eventId: gift.id, note: note })
+    });
+    const result = await response.json().catch(function () { return {}; });
+    if (response.ok && result.gift) {
+      sharedMabelBrain.sharedBindle.items = items.map(function (item) {
+        return item.id === result.gift.id ? result.gift : item;
+      });
+      updateBindle();
+      updateVisitorGiftNotice();
+      if (result.gift.visitorNumber === visitorProfile.visitorNumber) setVisitorGiftHighlight(result.gift);
+      window.setTimeout(refreshSharedMabelBrain, 250);
+    }
+  } catch (error) {
+    // Another open page can retry at its next ordinary shared-brain refresh.
+  } finally {
+    sharedGiftNoticeInProgress = false;
+  }
 }
 
 async function noticeNextVisitorGift() {
@@ -7181,13 +7530,19 @@ function currentVisitorGiftNotice() {
     const saved = JSON.parse(localStorage.getItem(visitorGiftSeenStorageKey) || "[]");
     seen = Array.isArray(saved) ? saved : [];
   } catch (error) {}
-  const gifts = mabel.world.objects.filter(function (item) {
+  const localGifts = mabel.world.objects.filter(function (item) {
     return item && item.source === "visitor" && item.visitSessionId === currentVisitorSessionId() && item.noticedAt;
-  }).sort(function (a, b) {
+  });
+  const sharedGifts = sharedMabelBrain && sharedMabelBrain.sharedBindle && Array.isArray(sharedMabelBrain.sharedBindle.items)
+    ? sharedMabelBrain.sharedBindle.items.filter(function (item) {
+        return item && item.source === "visitor" && item.visitorNumber === visitorProfile.visitorNumber && item.noticedAt;
+      }).map(function (item) { return { ...item, giftId: item.id }; })
+    : [];
+  const gifts = localGifts.concat(sharedGifts).sort(function (a, b) {
     return Date.parse(b.noticedAt || 0) - Date.parse(a.noticedAt || 0);
   });
   for (const gift of gifts) {
-    const key = String(gift.id || gift.name) + "|" + String(gift.noticedAt);
+    const key = String(gift.id || gift.giftId || gift.name) + "|" + String(gift.noticedAt);
     if (!seen.includes(key) && !viewedVisitorGiftNoticeKeys.has(key)) return { ...gift, noticeKey: key };
   }
   return null;
@@ -7230,8 +7585,11 @@ function markVisitorGiftNoticeSeen(markAllNoticedGifts) {
     seen = Array.isArray(saved) ? saved : [];
   } catch (error) {}
 
+  const sharedOwnedGifts = sharedMabelBrain && sharedMabelBrain.sharedBindle && Array.isArray(sharedMabelBrain.sharedBindle.items)
+    ? sharedMabelBrain.sharedBindle.items.filter(function (item) { return item && item.source === "visitor" && item.visitorNumber === visitorProfile.visitorNumber && item.noticedAt; })
+    : [];
   const giftsToMark = markAllNoticedGifts
-    ? mabel.world.objects.filter(function (item) { return item && item.source === "visitor" && item.visitSessionId === currentVisitorSessionId() && item.noticedAt; })
+    ? mabel.world.objects.filter(function (item) { return item && item.source === "visitor" && item.visitSessionId === currentVisitorSessionId() && item.noticedAt; }).concat(sharedOwnedGifts)
     : [currentVisitorGiftNotice()].filter(Boolean);
 
   giftsToMark.forEach(function (gift) {
@@ -9100,6 +9458,9 @@ function startMabel() {
 
   const introducedObjectForm = document.getElementById("introduce-object-form");
   if (introducedObjectForm) introducedObjectForm.addEventListener("submit", handleIntroducedObject);
+  const visitorPictureForm = document.getElementById("visitor-picture-form");
+  if (visitorPictureForm) visitorPictureForm.addEventListener("submit", handleVisitorPictureSubmit);
+  updateVisitorPictureAvailability();
   const bookUploadForm = document.getElementById("book-upload-form");
   if (bookUploadForm) bookUploadForm.addEventListener("submit", handleBookUpload);
   const bookFileInput = document.getElementById("book-pdf-input");

@@ -1,5 +1,6 @@
 const MABEL_KEY = "mabel-state";
 const MODEL = "@cf/meta/llama-3.2-3b-instruct";
+const VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
 const LEGACY_SEEDS = new Set(["silver-thread", "rain-listening", "button-collecting", "old-lane"]);
 const MAX_MEMORIES = 24;
 const MAX_INTERESTS = 12;
@@ -14,7 +15,8 @@ const DEFAULT_STATE = {
   interests: [],
   crafting: { skillLevel: 0, materials: [], projects: [], artInspirations: [], lastIdeaAt: null },
   baking: { skillLevel: 0, pantry: [], treats: [], lastBakedAt: null, lastCheckAt: null },
-  sharedBindle: { items: [], history: [] },
+  sharedBindle: { items: [], history: [], treasureBox: [] },
+  homePictures: [],
   coding: { skillLevel: 0, projects: [], lastAttemptAt: null, lastCreatedAt: null },
   wishes: [],
   fears: [],
@@ -285,6 +287,7 @@ async function loadState(env) {
     : [];
   state.baking.treats = Array.isArray(state.baking.treats) ? state.baking.treats.filter(item => item && typeof item.title === "string").slice(0, 20) : [];
   state.baking.lastBakedAt = cleanText(state.baking.lastBakedAt, 40) || null;
+  state.baking.lastCheckAt = cleanText(state.baking.lastCheckAt, 40) || null;
   state.sharedBindle = state.sharedBindle && typeof state.sharedBindle === "object" ? state.sharedBindle : structuredClone(DEFAULT_STATE.sharedBindle);
   state.sharedBindle.items = Array.isArray(state.sharedBindle.items)
     ? state.sharedBindle.items.filter(item => item && typeof item.id === "string" && typeof item.name === "string").slice(0, 60)
@@ -292,6 +295,10 @@ async function loadState(env) {
   state.sharedBindle.history = Array.isArray(state.sharedBindle.history)
     ? state.sharedBindle.history.filter(item => item && typeof item.id === "string" && typeof item.name === "string").slice(0, 60)
     : [];
+  state.sharedBindle.treasureBox = Array.isArray(state.sharedBindle.treasureBox)
+    ? state.sharedBindle.treasureBox.filter(item => item && typeof item.id === "string" && typeof item.name === "string").slice(0, 30)
+    : [];
+  state.homePictures = Array.isArray(state.homePictures) ? state.homePictures.filter(item => item && typeof item.id === "string" && typeof item.title === "string").slice(0, 12) : [];
   state.coding = state.coding && typeof state.coding === "object" ? state.coding : structuredClone(DEFAULT_STATE.coding);
   state.coding.skillLevel = Math.max(0, Math.min(5, Number(state.coding.skillLevel) || 0));
   state.coding.projects = Array.isArray(state.coding.projects) ? state.coding.projects.filter(item => item && typeof item.title === "string" && typeof item.code === "string").slice(0, 12) : [];
@@ -349,7 +356,7 @@ function remember(state, text, kind) {
 function upsertInterest(state, interest, pullChange = 0.1) {
   if (!interest || typeof interest !== "object") return null;
   const title = cleanText(interest.title, 100);
-  const question = cleanText(interest.question, 220);
+  const question = cleanText(interest.question, 1200);
   if (!title || !question) return null;
 
   const id = makeId(interest.id || title);
@@ -452,7 +459,7 @@ async function reflectEvolvedTrait(env, state) {
 
   const candidate = result?.trait && typeof result.trait === "object" ? result.trait : null;
   const trait = cleanText(candidate?.trait, 100);
-  const reason = cleanText(candidate?.reason, 240);
+  const reason = cleanText(candidate?.reason, 1600);
   const key = makeId(trait);
   const isHobbyLabel = TRACKED_HOBBIES.some(item => key === makeId(item.title) || key.includes(makeId(item.title))) ||
     /\b(baking|sewing|dancing|music|cycling|running|coding|painting|drawing|gardening|knitting|crocheting|woodworking|photography|singing|crafting|calligraphy|origami|stargazing|birdwatching|chess|skateboarding|swimming)\b/i.test(trait);
@@ -591,6 +598,18 @@ function trackRepeatedHobbyMention(state, message) {
     ...(wasHobby ? {} : { newInterest: { title: interest.title, question: interest.question, kind: "hobby" } })
   };
   return { spark, interestUpdate };
+}
+
+function maybeTakeRest(state) {
+  if (!state || Number(state.needs?.rest) >= 0.3) return false;
+  const at = new Date().toISOString();
+  state.needs.rest = clamp(Number(state.needs.rest || 0) + 0.34);
+  state.mood = "sleepy but soothed";
+  state.activity = "taking a little curl-up rest";
+  state.thought = "I have tucked myself into a quiet corner. My paws feel a little less heavy now.";
+  state.lastRestAt = at;
+  recordLifeAction(state, "Mabel curled up for a little rest.", "She was feeling tired, so she paused to feel more rested.", at);
+  return true;
 }
 
 function maybeBakeTreat(state) {
@@ -735,7 +754,7 @@ function addMabelWish(state, supplied) {
   if (!supplied || typeof supplied !== "object") return null;
   const title = cleanText(supplied.title, 100);
   const type = ["book", "learn", "world", "desire"].includes(supplied.type) ? supplied.type : "learn";
-  const reason = cleanText(supplied.reason, 220);
+  const reason = cleanText(supplied.reason, 1000);
   if (title.length < 3 || reason.length < 12) return null;
   state.wishes = Array.isArray(state.wishes) ? state.wishes : [];
   const key = makeId(title);
@@ -753,10 +772,64 @@ function addMabelWish(state, supplied) {
   return wish;
 }
 
+function ensureBindleOrganizerIdea(state, extraEvidence = "") {
+  const contexts = [
+    ...state.interests.flatMap(item => [item.title, item.question, item.evidence, ...(Array.isArray(item.events) ? item.events.map(event => event.text) : [])]),
+    ...state.memories.map(item => item.text),
+    ...state.lifeLog.slice(0, 24).flatMap(item => [item.text, item.why]),
+    ...state.wishes.map(item => [item.title, item.reason].join(" ")),
+    ...state.reflections.map(item => item.text || item.reflection || ""),
+    String(state.pendingThought?.text || ""),
+    String(state.thought || ""),
+    String(extraEvidence || "")
+  ].map(value => String(value || "")).filter(Boolean);
+  const bindleIdeas = contexts.filter(text =>
+    /bindle/i.test(text) && /organi[sz](?:er|ing|e)|sort(?:ing)? (?:her |the )?(?:things|items)/i.test(text)
+  );
+  const hasCodingContext = contexts.some(text => /\b(cod(?:e|ing)|program(?:ming)?|software|digital tool)\b/i.test(text));
+  if (bindleIdeas.length < 2 || !hasCodingContext) return null;
+
+  const existing = state.interests.find(item => makeId(item.id) === "coding" || /^coding$/i.test(String(item.title || "")));
+  const wasHobby = Boolean(existing && existing.kind === "hobby");
+  const coding = upsertInterest(state, {
+    id: existing?.id || "coding",
+    title: "Coding",
+    kind: "hobby",
+    question: "What small program could Mabel make to organise the things she carries in her bindle?",
+    evidence: "The idea of coding a tiny organiser for her bindle has returned to Mabel’s thoughts more than once."
+  }, 0);
+  if (coding) {
+    coding.kind = "hobby";
+    coding.level = Math.max(1, Number(coding.level) || 1);
+    coding.stage = Number(coding.pull) > 0.75 ? "pursuing" : "growing";
+    state.currentThread = coding.id;
+  }
+  const wish = addMabelWish(state, {
+    type: "learn",
+    title: "Make a tiny organiser for her bindle",
+    reason: "The thought of coding a little way to sort and remember the things she carries has kept returning."
+  });
+  state.crafting = state.crafting && typeof state.crafting === "object" ? state.crafting : structuredClone(DEFAULT_STATE.crafting);
+  state.crafting.projects = Array.isArray(state.crafting.projects) ? state.crafting.projects : [];
+  const project = state.crafting.projects.find(item => makeId(item.title) === "a-tiny-bindle-organiser");
+  if (!project) {
+    state.crafting.projects.unshift({
+      id: "bindle-organiser",
+      title: "A tiny bindle organiser",
+      materials: [],
+      idea: "Mabel is exploring a small coded organiser to help her sort what she carries and remember why each thing matters.",
+      tried: false,
+      at: new Date().toISOString()
+    });
+    state.crafting.projects = state.crafting.projects.slice(0, 12);
+  }
+  return { interest: coding, isNew: Boolean(coding && !wasHobby), wish };
+}
+
 function addMabelFear(state, supplied) {
   if (!supplied || typeof supplied !== "object") return null;
   const title = cleanText(supplied.title, 100);
-  const reason = cleanText(supplied.reason, 220);
+  const reason = cleanText(supplied.reason, 1000);
   if (title.length < 3 || reason.length < 18) return null;
   state.fears = Array.isArray(state.fears) ? state.fears : [];
   const key = makeId(title);
@@ -851,16 +924,35 @@ async function handleReflect(request, env) {
     return jsonResponse({ error: "A visitor message and Mabel's reply are needed." }, 400);
   }
 
+  if (/^(?:my name (?:is|was)|my name's|call me)\s+[a-zà-öø-ÿ'-]+(?:\s+for\s+[a-zà-öø-ÿ'-]+)?[.!?\s]*$/i.test(visitorMessage)) {
+    return jsonResponse({ remember: false, memory: null, visitorNote: null, sharedMoment: null, reflection: null, itemKnowledge: null, spark: null, interestUpdate: null, desire: null });
+  }
   const state = await loadState(env);
   mergeClientInterests(state, data.interests);
-  const deterministicHobby = trackRepeatedHobbyMention(state, visitorMessage);
-  if (deterministicHobby) await saveState(env, state);
+  let deterministicHobby = trackRepeatedHobbyMention(state, visitorMessage);
+  const organizerGrowth = ensureBindleOrganizerIdea(state, visitorMessage + " " + mabelReply);
+  if (organizerGrowth && organizerGrowth.isNew) {
+    deterministicHobby = {
+      ...(deterministicHobby || {}),
+      spark: {
+        id: "coding", title: "Coding",
+        question: "What small program could Mabel make to organise the things she carries in her bindle?",
+        reason: "The bindle-organiser idea has returned to Mabel’s thoughts and is becoming a real making project.",
+        kind: "hobby", source: "conversation"
+      },
+      interestUpdate: {
+        id: "coding", pullChange: 0,
+        newInterest: { title: "Coding", question: "What small program could Mabel make to organise the things she carries in her bindle?", kind: "hobby" }
+      }
+    };
+  }
+  if (deterministicHobby || organizerGrowth) await saveState(env, state);
   const candidate = data.sparkCandidate && typeof data.sparkCandidate === "object"
     ? {
         id: makeId(data.sparkCandidate.id || data.sparkCandidate.title),
         title: cleanText(data.sparkCandidate.title, 100),
-        question: cleanText(data.sparkCandidate.question, 220),
-        reason: cleanText(data.sparkCandidate.reason, 220),
+        question: cleanText(data.sparkCandidate.question, 1200),
+        reason: cleanText(data.sparkCandidate.reason, 1000),
         kind: data.sparkCandidate.kind === "hobby" ? "hobby" : "wonder"
       }
     : null;
@@ -930,7 +1022,7 @@ async function handleReflect(request, env) {
     const memory = result?.remember === true ? cleanText(result.memory, 320) : "";
     const visitorNote = cleanText(result?.visitorNote, 240);
     const sharedMoment = cleanText(result?.sharedMoment, 240);
-    const reflection = cleanText(result?.reflection, 320);
+    const reflection = cleanText(result?.reflection, 1600);
     const itemKnowledgeCandidate = result?.itemKnowledge && typeof result.itemKnowledge === "object"
       ? {
           item: cleanText(result.itemKnowledge.item, 90),
@@ -975,8 +1067,8 @@ async function handleReflect(request, env) {
       spark = {
         id: makeId(result.spark.id || result.spark.title),
         title: cleanText(result.spark.title, 100),
-        question: cleanText(result.spark.question, 220),
-        reason: cleanText(result.spark.reason, 220),
+        question: cleanText(result.spark.question, 1200),
+        reason: cleanText(result.spark.reason, 1000),
         pull: typeof result.spark.pull === "number" ? clamp(result.spark.pull) : 0.5,
         kind: cleanText(result.spark.kind, 24, "wonder") === "hobby" ? "hobby" : "wonder",
         source: "conversation"
@@ -1026,8 +1118,8 @@ async function handleReflect(request, env) {
 
     const desire = result?.desire && typeof result.desire === "object"
       ? {
-          text: cleanText(result.desire.text, 220),
-          reason: cleanText(result.desire.reason, 220)
+          text: cleanText(result.desire.text, 1600),
+          reason: cleanText(result.desire.reason, 1000)
         }
       : null;
     if (desire?.text) {
@@ -1054,7 +1146,7 @@ async function handleReflect(request, env) {
       desire: desire?.text ? desire : null
     });
   } catch {
-    if (deterministicHobby) {
+    if (deterministicHobby || organizerGrowth) {
       await saveState(env, state);
       return jsonResponse({ remember: false, memory: null, visitorNote: null, sharedMoment: null, reflection: null, itemKnowledge: null, spark: deterministicHobby.spark, interestUpdate: deterministicHobby.interestUpdate, desire: null });
     }
@@ -1153,7 +1245,13 @@ async function runMabelLife(env, startingState, suppliedReading) {
   const state = startingState || await loadState(env);
   const latestLifeLogId = state.lifeLog && state.lifeLog[0] && state.lifeLog[0].id;
   advanceLifeNeeds(state);
+  ensureBindleOrganizerIdea(state);
   const reading = suppliedReading || await getEveningReading(state, env).catch(() => null);
+  if (state.needs.rest < 0.3 && maybeTakeRest(state)) {
+    state.lastLifeUpdate = new Date().toISOString();
+    await saveState(env, state);
+    return state;
+  }
   if (!reading && maybeBakeTreat(state)) {
     state.lastLifeUpdate = new Date().toISOString();
     await saveState(env, state);
@@ -1257,7 +1355,7 @@ async function runMabelLife(env, startingState, suppliedReading) {
 
     if (update.pendingThought) {
       state.pendingThought = {
-        text: cleanText(update.pendingThought, 220),
+        text: cleanText(update.pendingThought, 1600),
         at: new Date().toISOString()
       };
     }
@@ -1274,7 +1372,7 @@ async function runMabelLife(env, startingState, suppliedReading) {
         : [];
       const title = cleanText(craftIdea.title, 100);
       const idea = cleanText(craftIdea.idea, 260);
-      const reason = cleanText(craftIdea.reason, 220);
+      const reason = cleanText(craftIdea.reason, 1000);
       if (title && idea && selected.length >= 2) {
         const existingProject = state.crafting.projects.find(item => makeId(item.title) === makeId(title));
         const project = existingProject || { id: makeId(title) + "-" + Date.now(), title, materials: selected, idea, reason, tried: false, at: new Date().toISOString() };
@@ -1366,12 +1464,112 @@ async function runMabelLife(env, startingState, suppliedReading) {
   }
 }
 
+async function handleVisitorPicture(data, env, request) {
+  const visitorId = cleanText(data.visitorId, 100);
+  const imageData = typeof data.image === "string" ? data.image : "";
+  const match = imageData.match(/^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/);
+  if (!visitorId || !match || imageData.length > 450000) {
+    return jsonResponse({ error: "Choose a small JPEG or PNG image before sending it." }, 400);
+  }
+  if (!env.AI) return jsonResponse({ error: "Mabel’s picture reader is unavailable right now." }, 503);
+  const day = new Date().toISOString().slice(0, 10);
+  const limitKey = "mabel-picture-day-v1:" + makeId(visitorId).slice(0, 90);
+  let limit = {};
+  try { limit = JSON.parse(await mabelStoreGet(env, limitKey) || "{}"); } catch {}
+  if (limit.day === day && limit.used) return jsonResponse({ error: "You’ve already sent Mabel a picture today. You can send another tomorrow." }, 429);
+  if (limit.day === day && limit.processingAt && Date.now() - Date.parse(limit.processingAt) < 5 * 60 * 1000) {
+    return jsonResponse({ error: "Mabel is still looking at your picture. Please check your postbox in a moment." }, 409);
+  }
+  await mabelStorePut(env, limitKey, JSON.stringify({ day, used: false, processingAt: new Date().toISOString() }));
+
+  try {
+    const vision = await env.AI.run(VISION_MODEL, {
+      messages: [
+        { role: "system", content: "You are Mabel, a thoughtful mouse replying to one picture a visitor has sent. Describe only what is visibly present. Do not identify real people, infer sensitive traits, or invent a story about the image. Reply directly to what you see in one warm, specific sentence. Then decide whether it genuinely catches your curiosity enough to keep a framed copy in your shared home. Return only JSON: {\"reply\":\"one sentence to the visitor\",\"caption\":\"short factual caption\",\"title\":\"short frame title\",\"keep\":true or false,\"reason\":\"brief why it caught your eye\"}. Keep must be true only when the picture is especially meaningful or interesting to you." },
+        { role: "user", content: "Look carefully at this picture and tell the visitor what caught your eye. You may choose to keep it only if the image is genuinely special to you." }
+      ],
+      image: imageData,
+      max_tokens: 240,
+      temperature: 0.55
+    });
+    const parsed = extractJson(vision?.response) || {};
+    const reply = cleanText(parsed.reply, 500, cleanText(vision?.response, 500, "I looked closely at your picture and found one little detail that stayed with me."));
+    const caption = cleanText(parsed.caption, 220, "A picture Mabel looked at with care.");
+    const title = cleanText(parsed.title, 90, "A visitor’s picture");
+    const reason = cleanText(parsed.reason, 260);
+    let kept = false;
+    let imageUrl = "";
+    const consentToDisplay = data.mayDisplay === true;
+    if (parsed.keep === true && consentToDisplay && env.MABEL_PICTURES) {
+      const key = "home/" + day + "/" + makeId(visitorId) + "/" + crypto.randomUUID() + ".jpg";
+      const base64 = match[2];
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      const contentType = match[1] === "png" ? "image/png" : "image/jpeg";
+      await env.MABEL_PICTURES.put(key, bytes, { httpMetadata: { contentType } });
+      imageUrl = new URL("/mabel-picture/" + key, request.url).href;
+      const state = await loadState(env);
+      state.homePictures.unshift({ id: makeId(key), title, caption, reason, imageUrl, objectKey: key, visitorNumber: cleanVisitorNumber(data.visitorNumber), at: new Date().toISOString() });
+      const oldPictures = state.homePictures.slice(12);
+      state.homePictures = state.homePictures.slice(0, 12);
+      await Promise.all(oldPictures.map(item => item.objectKey ? env.MABEL_PICTURES.delete(item.objectKey).catch(() => {}) : Promise.resolve()));
+      await saveState(env, state);
+      kept = true;
+    }
+    const noteText = kept
+      ? reply
+      : reply + (parsed.keep === true && !consentToDisplay
+        ? " I’ll keep the memory of it just between us."
+        : (parsed.keep === true && consentToDisplay && !env.MABEL_PICTURES
+          ? " I would have liked to frame it, but my shared picture frame isn’t connected yet."
+          : ""));
+    await addPrivateMailboxNote(env, visitorId, {
+      id: "picture-" + crypto.randomUUID(),
+      kind: "picture-response",
+      title: kept ? "Mabel framed your picture" : "Mabel looked at your picture",
+      text: noteText,
+      pictureCaption: caption,
+      imageUrl: kept ? imageUrl : "",
+      at: new Date().toISOString(),
+      sharedHomePicture: kept
+    });
+    await mabelStorePut(env, limitKey, JSON.stringify({ day, used: true, processingAt: null }));
+    return jsonResponse({ ok: true, reply: noteText, kept, imageUrl, caption });
+  } catch (error) {
+    await mabelStorePut(env, limitKey, JSON.stringify({ day, used: false, processingAt: null }));
+    return jsonResponse({ error: "Mabel couldn’t finish looking at that picture just now. You can try again later." }, 503);
+  }
+}
+
 async function handleSharedWorldEvent(request, env) {
   let data;
   try { data = await request.json(); } catch { return jsonResponse({ error: "A small world event is needed." }, 400); }
   const state = await loadState(env);
   const kind = cleanText(data.kind, 24);
-  if (kind === "research-note") {
+  if (kind === "visitor-picture") {
+    return handleVisitorPicture(data, env, request);
+  } else if (kind === "shared-treasure-box") {
+    const items = Array.isArray(data.items) ? data.items.slice(0, 30) : [data.item || data];
+    let added = 0;
+    for (const supplied of items) {
+      const id = cleanText(supplied.id || supplied.giftId, 140);
+      const name = cleanText(supplied.name, 100);
+      if (!id || !name || state.sharedBindle.treasureBox.some(item => item.id === id)) continue;
+      state.sharedBindle.treasureBox.unshift({
+        id, name,
+        source: supplied.source === "visitor" ? "visitor" : supplied.source === "wandering" ? "wandering" : "home",
+        visitorNumber: cleanVisitorNumber(supplied.visitorNumber),
+        keptReason: cleanText(supplied.keptReason, 500),
+        keptAt: cleanText(supplied.keptAt, 40, new Date().toISOString()),
+        note: cleanText(supplied.note, 240)
+      });
+      added += 1;
+    }
+    state.sharedBindle.treasureBox = state.sharedBindle.treasureBox.slice(0, 30);
+    await saveState(env, state);
+    return jsonResponse({ ok: true, added, treasureBox: state.sharedBindle.treasureBox });
+  } else if (kind === "research-note") {
     const id = cleanText(data.eventId, 140);
     const topic = cleanText(data.topic, 120);
     if (!id || !topic) return jsonResponse({ error: "A research topic and event ID are needed." }, 400);
@@ -1517,8 +1715,8 @@ async function handleSharedWorldEvent(request, env) {
       subject: cleanText(supplied.subject, 80, cleanText(supplied.title, 80, "a little drawing")),
       source: "visitor-nominated"
     });
-    if (!artwork || !artwork.vectorPaths.length) {
-      return jsonResponse({ error: "That reference drawing is missing its finished artwork." }, 400);
+    if (!artwork) {
+      return jsonResponse({ error: "That drawing could not be prepared for the exhibition." }, 400);
     }
     let candidate = state.artExhibition.candidates.find(item => item && item.id === artwork.id);
     if (!candidate) {
@@ -1663,7 +1861,7 @@ async function handleSharedWorldEvent(request, env) {
   if (kind === "hobby") {
     const supplied = data.interest && typeof data.interest === "object" ? data.interest : {};
     const title = cleanText(supplied.title, 100);
-    const question = cleanText(supplied.question, 220);
+    const question = cleanText(supplied.question, 1200);
     const hobbyNames = new Set([
       "baking", "baking bread", "baking cakes", "cooking", "cooking recipes",
       "sewing", "knitting", "crocheting", "embroidery", "quilting", "woodworking",
@@ -1692,7 +1890,19 @@ async function handleSharedWorldEvent(request, env) {
     }, 0.08);
     if (!saved) return jsonResponse({ error: "Mabel could not keep that hobby yet." }, 400);
     state.currentThread = saved.id;
+  } else if (kind === "rest") {
+    advanceLifeNeeds(state);
+    const rested = maybeTakeRest(state);
+    if (!rested) return jsonResponse({ ok: true, rested: false, reason: "not-tired", needs: state.needs });
+    state.lastLifeUpdate = new Date().toISOString();
+    await saveState(env, state);
+    return jsonResponse({ ok: true, rested: true, needs: state.needs, lifeLog: state.lifeLog.slice(0, 3) });
   } else if (kind === "bake") {
+    if (state.needs.rest < 0.3 && maybeTakeRest(state)) {
+      state.lastLifeUpdate = new Date().toISOString();
+      await saveState(env, state);
+      return jsonResponse({ ok: true, baked: false, rested: true, needs: state.needs, lifeLog: state.lifeLog.slice(0, 3) });
+    }
     const lastCheck = Date.parse(state.baking.lastCheckAt || "");
     if (Number.isFinite(lastCheck) && Date.now() - lastCheck < 30 * 60 * 1000) {
       return jsonResponse({ ok: true, baked: false, reason: "recent-check" });
@@ -1859,6 +2069,9 @@ async function handleVisitorBoard(request, env) {
     const visitorNumber = cleanVisitorNumber(data?.visitorNumber);
     if (!visitorNumber) return jsonResponse({ error: "A visitor number is needed to update a public name." }, 400);
     const publicName = cleanText(data?.publicName, 40);
+    if (data?.publicNameEnabled === true && publicName && messages.some(item =>
+      item && item.visitorNumber !== visitorNumber && String(item.name || "").toLocaleLowerCase() === publicName.toLocaleLowerCase()
+    )) return jsonResponse({ error: "That public name is already being used. Please choose another one." }, 409);
     const displayName = data?.publicNameEnabled === true && publicName ? publicName : "Visitor " + visitorNumber;
     messages = messages.map(item => item && item.visitorNumber === visitorNumber ? { ...item, name: displayName } : item);
     try {
@@ -1925,7 +2138,22 @@ async function handleVisitorBoardD1(request, db) {
       const visitorNumber = cleanVisitorNumber(data?.visitorNumber);
       if (!visitorNumber) return jsonResponse({ error: "A visitor number is needed to update a public name." }, 400);
       const publicName = cleanText(data?.publicName, 40);
-      const displayName = data?.publicNameEnabled === true && publicName ? publicName : "Visitor " + visitorNumber;
+      const enabled = data?.publicNameEnabled === true && Boolean(publicName);
+      const displayName = enabled ? publicName : "Visitor " + visitorNumber;
+      await db.prepare("CREATE TABLE IF NOT EXISTS visitor_public_names (visitor_number TEXT PRIMARY KEY, public_name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE)").run();
+      if (enabled) {
+        const nameKey = publicName.normalize("NFKC").trim().toLocaleLowerCase();
+        const prior = await db.prepare("SELECT visitor_number FROM visitor_public_names WHERE name_key = ? AND visitor_number != ? LIMIT 1").bind(nameKey, visitorNumber).first();
+        const boardPrior = await db.prepare("SELECT visitor_number FROM visitor_board_messages WHERE lower(name) = lower(?) AND visitor_number != ? LIMIT 1").bind(publicName, visitorNumber).first();
+        if (prior || boardPrior) return jsonResponse({ error: "That public name is already being used. Please choose another one." }, 409);
+        try {
+          await db.prepare("INSERT INTO visitor_public_names (visitor_number, public_name, name_key) VALUES (?, ?, ?) ON CONFLICT(visitor_number) DO UPDATE SET public_name = excluded.public_name, name_key = excluded.name_key").bind(visitorNumber, publicName, nameKey).run();
+        } catch (error) {
+          return jsonResponse({ error: "That public name is already being used. Please choose another one." }, 409);
+        }
+      } else {
+        await db.prepare("DELETE FROM visitor_public_names WHERE visitor_number = ?").bind(visitorNumber).run();
+      }
       await db.prepare("UPDATE visitor_board_messages SET name = ? WHERE visitor_number = ?").bind(displayName, visitorNumber).run();
       return jsonResponse({ ok: true });
     }
@@ -2026,6 +2254,14 @@ export default {
     if (url.pathname === "/owner-ko-fi-pick") {
       return handleOwnerKoFiPick(request, env);
     }
+    if (url.pathname.startsWith("/mabel-picture/") && request.method === "GET") {
+      if (!env.MABEL_PICTURES) return jsonResponse({ error: "Mabel’s picture frame is not connected yet." }, 503);
+      const key = decodeURIComponent(url.pathname.slice("/mabel-picture/".length));
+      if (!/^home\/[0-9-]+\/[a-z0-9-]+\/[a-f0-9-]+\.jpg$/i.test(key)) return jsonResponse({ error: "That framed picture could not be found." }, 404);
+      const picture = await env.MABEL_PICTURES.get(key);
+      if (!picture) return jsonResponse({ error: "That framed picture could not be found." }, 404);
+      return new Response(picture.body, { headers: { "Content-Type": picture.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*" } });
+    }
     if (url.pathname === "/mabel-brain" && request.method === "POST") {
       return handleSharedWorldEvent(request, env);
     }
@@ -2047,6 +2283,7 @@ export default {
           drawingPractice: state.drawingPractice,
           baking: state.baking,
           sharedBindle: state.sharedBindle,
+          homePictures: state.homePictures,
           coding: state.coding,
           wishes: state.wishes,
           fears: state.fears,
