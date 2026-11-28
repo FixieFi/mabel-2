@@ -471,9 +471,14 @@ function bakingIngredientType(value) {
   const name = String(value || "").toLowerCase();
   if (/\b(bolts?|screws?|hardware|metal|nuts?\s+and\s+bolts?)\b/.test(name)) return "";
   if (/\b(egg yolks?|egg whites?|eggs?)\b/.test(name)) return "eggs";
+  if (/\b(butter|milk|cream|yogurt)\b/.test(name)) return "dairy";
+  if (/\b(chocolate|cocoa|cacao)\b/.test(name)) return "chocolate";
+  if (/\b(jam|jelly|preserves?)\b/.test(name)) return "jam";
+  if (/\b(cinnamon|vanilla|nutmeg)\b/.test(name)) return "spice";
+  if (/\b(yeast|baking powder|bicarbonate of soda|baking soda)\b/.test(name)) return "raising agent";
   if (/\b(oats?|oat flakes?|oat biscuit crumbs?)\b/.test(name)) return "oats";
   if (/\b(blackberr(y|ies)|blueberr(y|ies)|raspberr(y|ies)|strawberr(y|ies)|redcurrants?|blackcurrants?|elderberries|berries)\b/.test(name)) return "berries";
-  if (/\b(plums?|pears?|apricots?|figs?|mango|peaches?|cherries|melon|coconut|fruit)\b/.test(name)) return "fruit";
+  if (/\b(plums?|pears?|apricots?|figs?|mango|peaches?|cherries|melon|coconut|lemon|lime|orange|fruit)\b/.test(name)) return "fruit";
   if (/\b(bread|roll|bagel|bun|focaccia|pita|pizza crust|breadstick|cornbread|pancake)\b/.test(name)) return "bread";
   if (/\b(cranberr(y|ies)|raisins?|dried fruit|dried pear|dried apricot|dried mango)\b/.test(name)) return "dried fruit";
   if (/\b(apple|apples)\b/.test(name)) return "apple";
@@ -592,8 +597,7 @@ function maybeBakeTreat(state) {
   const hobby = state.interests.find(item => item && item.kind === "hobby" && /\bbak(e|ing)\b/i.test(String(item.title || "")));
   // Food is a fullness score: low food means she is hungry, which can motivate baking.
   // She only waits when already quite full, or when water/rest are too low to bake safely.
-  if (!hobby || state.needs.food > 0.94 ||
-      state.needs.water < 0.3 || state.needs.rest < 0.3) return false;
+  if (!hobby || state.needs.water < 0.3 || state.needs.rest < 0.3) return false;
   const last = Date.parse(state.baking.lastBakedAt || "");
   if (Number.isFinite(last) && Date.now() - last < 2 * 60 * 60 * 1000) return false;
   // Each treat needs two distinct food objects that are actually in Mabel's shared pantry.
@@ -625,6 +629,14 @@ function maybeBakeTreat(state) {
     { ingredients: ["seeds", "flour"], title: "A seed-speckled cracker", description: "Mabel made a little flour cracker dotted with seeds." },
     { ingredients: ["dried fruit", "honey"], title: "A sticky fruit bun", description: "Mabel tucked dried fruit into a honeyed bun and let it bake slowly." }
   ];
+  recipes.push(
+    { ingredients: ["eggs", "flour"], extras: ["sugar", "berries"], title: "A tiny eggy berry cake", description: "Mabel whisked the egg yolk into a little flour, folded in a berry, and baked a tiny cake." },
+    { ingredients: ["eggs", "dairy"], extras: ["sugar", "fruit"], title: "A little custard cup", description: "Mabel warmed an egg with a little milk into a tiny custard and added fruit if she had some." },
+    { ingredients: ["flour", "dairy"], extras: ["sugar", "jam"], title: "A little jammy scone", description: "Mabel mixed flour with a little butter or milk, baked a small scone, and added jam if there was some." },
+    { ingredients: ["flour", "chocolate"], extras: ["sugar", "eggs"], title: "A tiny chocolate biscuit", description: "Mabel mixed a little chocolate into flour and baked a small biscuit, using egg or sugar if available." },
+    { ingredients: ["bread", "jam"], extras: ["dairy", "fruit"], title: "A warm jam toast", description: "Mabel warmed a little bread with jam and added a dab of cream or fruit when she had it." },
+    { ingredients: ["flour", "spice"], extras: ["sugar", "dairy"], title: "A little spiced bun", description: "Mabel stirred a pinch of spice into a tiny flour bun and baked it until fragrant." }
+  );
   const selected = recipes.map(recipe => {
     const required = recipe.ingredients.map(type => state.baking.pantry.find(item => item.ingredient === type));
     if (!required.every(Boolean)) return { recipe, supplies: required };
@@ -1142,12 +1154,12 @@ async function runMabelLife(env, startingState, suppliedReading) {
   const latestLifeLogId = state.lifeLog && state.lifeLog[0] && state.lifeLog[0].id;
   advanceLifeNeeds(state);
   const reading = suppliedReading || await getEveningReading(state, env).catch(() => null);
-  if (!reading && practiceWithAvailableObject(state)) {
+  if (!reading && maybeBakeTreat(state)) {
     state.lastLifeUpdate = new Date().toISOString();
     await saveState(env, state);
     return state;
   }
-  if (!reading && maybeBakeTreat(state)) {
+  if (!reading && practiceWithAvailableObject(state)) {
     state.lastLifeUpdate = new Date().toISOString();
     await saveState(env, state);
     return state;
@@ -1680,6 +1692,12 @@ async function handleSharedWorldEvent(request, env) {
     }, 0.08);
     if (!saved) return jsonResponse({ error: "Mabel could not keep that hobby yet." }, 400);
     state.currentThread = saved.id;
+  } else if (kind === "bake") {
+    const baked = maybeBakeTreat(state);
+    if (!baked) return jsonResponse({ ok: true, baked: false, reason: "not-ready" });
+    state.lastLifeUpdate = new Date().toISOString();
+    await saveState(env, state);
+    return jsonResponse({ ok: true, baked: true, treat: state.baking.treats[0], needs: state.needs, lifeLog: state.lifeLog.slice(0, 3) });
   } else if (kind === "shared-gift") {
     const gifts = Array.isArray(data.gifts) ? data.gifts.slice(0, 30) : [data];
     let added = 0;
