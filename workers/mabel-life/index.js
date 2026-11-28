@@ -760,9 +760,9 @@ function addMabelFear(state, supplied) {
   return fear;
 }
 
-async function getEveningReading(state, env) {
+async function getEveningReading(state, env, options = {}) {
   const today = new Date().toISOString().slice(0, 10);
-  const booksByAge = state.readingBooks.slice().sort((a, b) => {
+  const booksByAge = state.readingBooks.slice().filter(book => !options.bookId || book.id === options.bookId).sort((a, b) => {
     const firstA = Number(a.progress) === 0 && a.status === "waiting" ? 1 : 0;
     const firstB = Number(b.progress) === 0 && b.status === "waiting" ? 1 : 0;
     return firstB - firstA || Date.parse(a.addedAt || 0) - Date.parse(b.addedAt || 0);
@@ -770,9 +770,10 @@ async function getEveningReading(state, env) {
   for (const book of booksByAge) {
     if (book.status === "finished" || Number(book.progress) >= Number(book.totalLength)) continue;
     const lastReadAt = Date.parse(book.lastReadAt || "");
-    if (Number.isFinite(lastReadAt) && Date.now() - lastReadAt < 4 * 60 * 60 * 1000) return null;
+    const firstReadingNudge = options.force === true && Number(book.progress) === 0;
+    if (!firstReadingNudge && Number.isFinite(lastReadAt) && Date.now() - lastReadAt < 4 * 60 * 60 * 1000) return null;
     const lastAttemptAt = Date.parse(state.lastReadingAttemptAt || "");
-    if (Number.isFinite(lastAttemptAt) && Date.now() - lastAttemptAt < 10 * 60 * 1000) return null;
+    if (!firstReadingNudge && Number.isFinite(lastAttemptAt) && Date.now() - lastAttemptAt < 10 * 60 * 1000) return null;
     const fullText = await mabelStoreGet(env, "mabel-book-text:" + book.id);
     if (!fullText) continue;
     const start = Math.max(0, Number(book.progress) || 0);
@@ -783,6 +784,45 @@ async function getEveningReading(state, env) {
     return { book, passage, start, end: Math.min(fullText.length, start + passage.length), today, provider };
   }
   return null;
+}
+
+function fallbackBookReadingNote(reading) {
+  return "I spent a quiet few pages with “" + reading.book.title + "” today. I’m still turning over what I read, and I would like to come back to it.";
+}
+
+async function completeBookReading(env, state, reading, suppliedNote) {
+  const note = cleanText(suppliedNote, 260, fallbackBookReadingNote(reading));
+  const at = new Date().toISOString();
+  reading.book.progress = reading.end;
+  reading.book.lastReadAt = at;
+  reading.book.readCount = Math.max(0, Number(reading.book.readCount) || 0) + 1;
+  reading.book.status = reading.end >= Number(reading.book.totalLength) ? "finished" : "reading";
+  if (reading.book.status === "finished") {
+    const completedWish = state.wishes.find(item => item.bookId === reading.book.id || (item.type === "book" && makeId(item.title) === makeId(reading.book.title)));
+    if (completedWish) completedWish.status = "fulfilled";
+  }
+  reading.book.notes = Array.isArray(reading.book.notes) ? reading.book.notes : [];
+  reading.book.notes.unshift({ at, text: note });
+  reading.book.notes = reading.book.notes.slice(0, 12);
+  state.knowledge.unshift({ id: "book-note-" + reading.book.id + "-" + reading.book.readCount, title: reading.book.title, text: note, at, kind: "book" });
+  state.knowledge = state.knowledge.slice(0, 40);
+  if (reading.provider && reading.provider.visitorId) {
+    await addPrivateMailboxNote(env, reading.provider.visitorId, {
+      id: "book-note-" + reading.book.id + "-" + reading.book.readCount,
+      kind: "book-reading",
+      title: "Mabel read “" + reading.book.title + "”",
+      text: note,
+      at,
+      visitorNumber: cleanVisitorNumber(reading.provider.visitorNumber)
+    });
+  }
+  state.lastReadingDate = reading.today;
+  state.lastBookReadingAt = at;
+  state.activity = "reading " + reading.book.title + " at the Library";
+  state.thought = note;
+  recordLifeAction(state, "Mabel read a few pages of “" + reading.book.title + "” at the Library.", note, at);
+  remember(state, "Mabel read “" + reading.book.title + "” and kept this thought: " + note, "reading");
+  return note;
 }
 
 async function handleReflect(request, env) {
@@ -1179,7 +1219,8 @@ async function runMabelLife(env, startingState, suppliedReading) {
   try {
     const update = await askModel(env, system, prompt, (codingDue || reading) ? 820 : 500);
     if (!update) {
-      maybeBakeTreat(state);
+      if (reading) await completeBookReading(env, state, reading, null);
+      else maybeBakeTreat(state);
       state.lastLifeUpdate = new Date().toISOString();
       await saveState(env, state);
       return state;
@@ -1211,41 +1252,7 @@ async function runMabelLife(env, startingState, suppliedReading) {
 
     if (update.wish && typeof update.wish === "object") addMabelWish(state, update.wish);
     if (update.fear && typeof update.fear === "object") addMabelFear(state, update.fear);
-    if (reading) {
-      const note = cleanText(update.readingNote, 260);
-      const at = new Date().toISOString();
-      reading.book.progress = reading.end;
-      reading.book.lastReadAt = at;
-      reading.book.readCount = Math.max(0, Number(reading.book.readCount) || 0) + 1;
-      reading.book.status = reading.end >= Number(reading.book.totalLength) ? "finished" : "reading";
-      if (reading.book.status === "finished") {
-        const completedWish = state.wishes.find(item => item.bookId === reading.book.id || (item.type === "book" && makeId(item.title) === makeId(reading.book.title)));
-        if (completedWish) completedWish.status = "fulfilled";
-      }
-      reading.book.notes = Array.isArray(reading.book.notes) ? reading.book.notes : [];
-      if (note) {
-        reading.book.notes.unshift({ at, text: note });
-        reading.book.notes = reading.book.notes.slice(0, 12);
-        state.knowledge.unshift({ id: "book-note-" + reading.book.id + "-" + reading.book.readCount, title: reading.book.title, text: note, at, kind: "book" });
-        state.knowledge = state.knowledge.slice(0, 40);
-        if (reading.provider && reading.provider.visitorId) {
-          await addPrivateMailboxNote(env, reading.provider.visitorId, {
-            id: "book-note-" + reading.book.id + "-" + reading.book.readCount,
-            kind: "book-reading",
-            title: "Mabel read “" + reading.book.title + "”",
-            text: note,
-            at,
-            visitorNumber: cleanVisitorNumber(reading.provider.visitorNumber)
-          });
-        }
-      }
-      state.lastReadingDate = reading.today;
-      state.lastBookReadingAt = at;
-      state.activity = "reading " + reading.book.title + " at the Library";
-      state.thought = note || "I read a few more pages of " + reading.book.title + ".";
-      recordLifeAction(state, "Mabel read a few pages of “" + reading.book.title + "” at the Library.", note || "She chose to spend a quiet moment with the book.", at);
-      remember(state, "Mabel read “" + reading.book.title + "” and kept this thought: " + (note || "she wants to continue tomorrow."), "reading");
-    }
+    if (reading) await completeBookReading(env, state, reading, update.readingNote);
 
     const craftIdea = update.craftIdea && typeof update.craftIdea === "object" ? update.craftIdea : null;
     if (craftingReady && craftIdea) {
@@ -1339,7 +1346,8 @@ async function runMabelLife(env, startingState, suppliedReading) {
     }
     return state;
   } catch {
-    maybeBakeTreat(state);
+    if (reading) await completeBookReading(env, state, reading, null).catch(() => null);
+    else maybeBakeTreat(state);
     state.lastLifeUpdate = new Date().toISOString();
     await saveState(env, state);
     return state;
@@ -1400,7 +1408,12 @@ async function handleSharedWorldEvent(request, env) {
     const text = suppliedText;
     if (!title || text.length < 500) return jsonResponse({ error: "Please add a titled book with readable text." }, 400);
     const duplicate = state.readingBooks.find(book => makeId(book.title) === makeId(title));
-    if (duplicate) return jsonResponse({ ok: true, alreadyAdded: true, book: duplicate });
+    if (duplicate) {
+      const reading = duplicate.status === "finished" ? { ok: true, read: false, reason: "finished" } : await runMabelReading(env, { bookId: duplicate.id, force: true });
+      const latestState = await loadState(env);
+      const latestBook = latestState.readingBooks.find(book => book.id === duplicate.id) || duplicate;
+      return jsonResponse({ ok: true, alreadyAdded: true, book: latestBook, reading });
+    }
     if (state.readingBooks.filter(book => book.status !== "finished").length >= 8) return jsonResponse({ error: "Mabel already has eight books waiting to read. She’ll need to finish one first." }, 409);
     if (state.readingBooks.length >= 32) return jsonResponse({ error: "Mabel has reached the end of her reading shelf for now." }, 409);
     const id = "book-" + makeId(title) + "-" + crypto.randomUUID().slice(0, 8);
@@ -1414,11 +1427,11 @@ async function handleSharedWorldEvent(request, env) {
     if (wish) { wish.status = "supplied"; wish.bookId = id; }
     else addMabelWish(state, { type: "book", title, reason: "A visitor added this book to Mabel’s reading shelf." });
     recordLifeAction(state, "A visitor left “" + title + "” on the library shelf for Mabel.", "She can choose a few pages to read during quiet evenings.");
-    // Let the next visible shared-life cycle happen promptly, even if today's
-    // ordinary witnessed update already ran before this book arrived.
-    state.lastWitnessedDay = null;
     await saveState(env, state);
-    return jsonResponse({ ok: true, book });
+    const reading = await runMabelReading(env, { bookId: id, force: true });
+    const latestState = await loadState(env);
+    const latestBook = latestState.readingBooks.find(item => item.id === id) || book;
+    return jsonResponse({ ok: true, book: latestBook, reading });
   }
   if (kind === "practice-object") {
     const eventId = cleanText(data.eventId, 140);
@@ -1922,14 +1935,14 @@ async function runWitnessedMabelDay(env) {
   return { ok: true, alreadyRan: false, day };
 }
 
-async function runMabelReading(env) {
+async function runMabelReading(env, options = {}) {
   const state = await loadState(env);
-  const reading = await getEveningReading(state, env).catch(() => null);
+  const reading = await getEveningReading(state, env, options).catch(() => null);
   if (!reading) return { ok: true, read: false, reason: "not-due" };
   state.lastReadingAttemptAt = new Date().toISOString();
   await saveState(env, state);
   await runMabelLife(env, state, reading);
-  return { ok: true, read: true, book: reading.book.title };
+  return { ok: true, read: true, book: reading.book.title, note: reading.book.notes && reading.book.notes[0] && reading.book.notes[0].text };
 }
 
 async function handleOwnerKoFiPick(request, env) {
@@ -2033,7 +2046,9 @@ export default {
       return handleReflect(request, env);
     }
     if (url.pathname === "/mabel-reading" && request.method === "POST") {
-      return jsonResponse(await runMabelReading(env));
+      let options = {};
+      try { const data = await request.json(); options = { bookId: cleanText(data.bookId, 140), force: data.force === true }; } catch {}
+      return jsonResponse(await runMabelReading(env, options));
     }
     if (url.pathname === "/board" && (request.method === "GET" || request.method === "POST")) {
       return handleVisitorBoard(request, env);
