@@ -2838,7 +2838,11 @@ async function handleExplore(options) {
       wanderings.length = Math.min(wanderings.length, 30);
     }
     applyExplorationFinds(finds);
-    fetch(MABEL_BRAIN_URL, { method: "POST", headers: MABEL_LIFE_POST_HEADERS, body: JSON.stringify({ kind: "exploration", finds: finds.map(function (item) { return item && item.name; }).filter(Boolean) }) }).catch(function () {});
+    fetch(MABEL_BRAIN_URL, { method: "POST", headers: MABEL_LIFE_POST_HEADERS, body: JSON.stringify({
+      kind: "exploration",
+      eventId: "exploration-" + String(outing.at).replace(/[^0-9]/g, "") + "-" + Math.floor(Math.random() * 100000),
+      finds: finds.map(function (item) { return item && item.name; }).filter(Boolean)
+    }) }).catch(function () {});
     const averageCuriosity = finds.length
       ? finds.reduce(function (total, item) { return total + (Number(item.curiosityScore) || 0); }, 0) / finds.length
       : 0;
@@ -3789,10 +3793,24 @@ async function refreshSharedMabelBrain() {
 
 function updateTodayView() {
   const brain = sharedMabelBrain || {};
+  const lifeLog = Array.isArray(brain.lifeLog) ? brain.lifeLog : [];
+  const today = new Date().toISOString().slice(0, 10);
+  const latestMoment = lifeLog.find(function (entry) {
+    return entry && entry.at && entry.text && String(entry.at).slice(0, 10) === today;
+  }) || null;
   const activity = String(brain.activity || (mabel && mabel.now.doing) || "settling into her day");
   const mood = String(brain.mood || (mabel && mabel.now.mood) || "curious");
-  if (todayStatusElement) todayStatusElement.textContent = "Mabel is " + activity + ". She is feeling " + mood + ".";
-  const stamp = brain.updatedAt || (Array.isArray(brain.lifeLog) && brain.lifeLog[0] && brain.lifeLog[0].at) || "";
+  if (todayStatusElement) {
+    todayStatusElement.textContent = latestMoment
+      ? latestMoment.text + " She is feeling " + mood + "."
+      : "Mabel’s latest shared activity was " + activity + ". She is feeling " + mood + ".";
+  }
+  const stamps = [brain.updatedAt, latestMoment && latestMoment.at]
+    .filter(Boolean)
+    .map(function (value) { return { value: value, time: Date.parse(value) }; })
+    .filter(function (item) { return Number.isFinite(item.time); })
+    .sort(function (left, right) { return right.time - left.time; });
+  const stamp = stamps.length ? stamps[0].value : "";
   if (todayUpdatedElement) {
     if (stamp) {
       todayUpdatedElement.dateTime = stamp;
@@ -3803,8 +3821,7 @@ function updateTodayView() {
   }
   if (!todayLogElement) return;
   todayLogElement.replaceChildren();
-  const today = new Date().toISOString().slice(0, 10);
-  const entries = (Array.isArray(brain.lifeLog) ? brain.lifeLog : [])
+  const entries = lifeLog
     .filter(function (entry) { return entry && entry.at && String(entry.at).slice(0, 10) === today; })
     .slice(0, 6)
     .reverse();
