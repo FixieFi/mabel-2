@@ -55,6 +55,7 @@ const visitorBoardMessages = document.getElementById("visitor-board-messages");
 const visitorBoardStatus = document.getElementById("visitor-board-status");
 const visitorBoardCacheStorageKey = "mabel-visitor-board-cache-v1";
 const visitorBoardLastFetchStorageKey = "mabel-visitor-board-last-fetch-v1";
+const visitorBoardLastAttemptStorageKey = "mabel-visitor-board-last-attempt-v1";
 const brainCoreTraitsElement = document.getElementById("brain-core-traits");
 const brainEvolvedTraitsElement = document.getElementById("brain-evolved-traits");
 
@@ -317,7 +318,12 @@ function loadSparks() {
     const saved = localStorage.getItem(sparksStorageKey);
 
     if (saved) {
-      return JSON.parse(saved);
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed.map(function (spark) {
+        if (!spark || typeof spark !== "object") return spark;
+        const title = cleanSparkTitle(spark.title);
+        return title ? { ...spark, title } : spark;
+      }) : [];
     }
   } catch (error) {
     // Fall through to an empty spark list.
@@ -812,7 +818,10 @@ function addResearchIdea(candidate) {
   const title = String(candidate.title).trim().slice(0, 90);
   const key = normalizeInterestTitle(title);
   if (!key) return null;
-  let idea = researchIdeas.find(function (item) { return normalizeInterestTitle(item.title) === key; });
+  let idea = researchIdeas.find(function (item) {
+    if (candidate.requestType === "art-reference") return item.id === candidate.id;
+    return normalizeInterestTitle(item.title) === key;
+  });
   if (!idea) {
     idea = {
       id: candidate.id || "idea-" + Date.now(),
@@ -822,6 +831,7 @@ function addResearchIdea(candidate) {
       searchTerm: String(candidate.searchTerm || "").trim().slice(0, 100),
       requestType: candidate.requestType || "",
       originText: String(candidate.originText || candidate.evidenceText || candidate.reason || "A thought caught Mabel’s attention.").trim().slice(0, 500),
+      evidenceText: String(candidate.evidenceText || candidate.originText || candidate.reason || "").trim().slice(0, 500),
       originType: candidate.source || "Mabel’s thoughts",
       originAt: candidate.originAt || candidate.createdAt || now(),
       grounded: true,
@@ -841,6 +851,9 @@ function addResearchIdea(candidate) {
     if (candidate.requestType) idea.requestType = candidate.requestType;
     if (candidate.originText || candidate.evidenceText || candidate.reason) {
       idea.originText = String(candidate.originText || candidate.evidenceText || candidate.reason).trim().slice(0, 500);
+    }
+    if (candidate.evidenceText || candidate.originText) {
+      idea.evidenceText = String(candidate.evidenceText || candidate.originText).trim().slice(0, 500);
     }
     idea.originType = candidate.source || idea.originType || idea.source || "Mabel’s thoughts";
     idea.originAt = candidate.originAt || candidate.createdAt || idea.originAt || idea.createdAt || now();
@@ -1146,7 +1159,7 @@ function bindleItemResonance(item) {
   for (const interest of interests) {
     if (!interest || !(interest.kind === "hobby" || interest.stage === "pursuing" || interest.stage === "growing")) continue;
     const interestWords = String(interest.title || "").toLowerCase().match(/[a-z]{4,}/g) || [];
-    if (interestWords.some(function (word) { return meaningful.includes(word); }) && Math.random() < 0.18) {
+    if (interestWords.some(function (word) { return meaningful.includes(word); }) && Math.random() < 0.45) {
       return "It connects with Mabel’s growing interest in " + interest.title + ".";
     }
   }
@@ -1157,8 +1170,11 @@ function bindleItemResonance(item) {
     .concat((mabel.feed || []).slice(0, 12).map(function (entry) { return (entry.text || "") + " " + (entry.why || ""); }))
     .concat((mabel.knowledge || []).slice(0, 12).map(function (entry) { return (entry.item || "") + " " + (entry.fact || ""); }))
     .join(" ").toLowerCase();
-  if (meaningful.some(function (word) { return savedTexts.includes(word); }) && Math.random() < 0.12) {
+  if (meaningful.some(function (word) { return savedTexts.includes(word); }) && Math.random() < 0.3) {
     return "It reminds Mabel of something she and a visitor talked about.";
+  }
+  if (inferBindleItemSource(item) === "visitor" && Math.random() < 0.28) {
+    return "I liked this little gift enough to keep it close.";
   }
   if (item.pleasure >= 0.9 && Math.random() < 0.1) return "It made Mabel unexpectedly happy, so she kept it close.";
   return "";
@@ -2563,13 +2579,18 @@ function scheduleWanderingResearch(researchLead) {
     mabel.now.doing = "going to the Library";
     mabel.now.thought = "I want to find out a little more about " + queuedIdea.title + ".";
     const libraryStartedAt = now();
+    const savedReference = queuedIdea.requestType === "art-reference"
+      ? (queuedIdea.cachedArtReference || findSharedArtReference(queuedIdea.title))
+      : null;
     mabel.now.updatedAt = libraryStartedAt;
     addFeedEntry({
       at: libraryStartedAt,
       kind: "did",
       force: true,
       text: queuedIdea.requestType === "art-reference"
-        ? "Mabel went to the Library to find a visual reference for " + queuedIdea.title + "."
+        ? (savedReference
+          ? "Mabel returned to the Library to revisit a saved visual reference for " + queuedIdea.title + "."
+          : "Mabel went to the Library to find a visual reference for " + queuedIdea.title + ".")
         : "Mabel went to the Library to research " + queuedIdea.title + ".",
       why: queuedIdea.originText || "A discovery from her wander stayed on her mind."
     });
@@ -2592,6 +2613,45 @@ function scheduleWanderingResearch(researchLead) {
     saveMabel();
     updatePage();
     if (exploreStatus) exploreStatus.textContent = "Mabel has gone to the Library to look up " + queuedIdea.title + ".";
+    if (savedReference && savedReference.imageUrl) {
+      const referenceResearch = {
+        researchId: queuedIdea.id,
+        kind: "research",
+        at: libraryStartedAt,
+        requestType: "art-reference",
+        focusTitle: queuedIdea.title,
+        focusQuestionTitle: queuedIdea.title,
+        focusSource: queuedIdea.source || "conversation",
+        searchTerm: queuedIdea.title,
+        searchQuestion: queuedIdea.title,
+        title: savedReference.sourceTitle || ("A visual reference for " + queuedIdea.title),
+        sourceTitle: savedReference.sourceTitle || "Saved Library reference",
+        researchSummary: savedReference.fact || "Mabel returned to a visual reference she had saved for this subject.",
+        sources: [{
+          title: savedReference.sourceTitle || "Saved Library reference",
+          url: savedReference.pageUrl || "",
+          imageUrl: savedReference.imageUrl,
+          snippet: savedReference.fact || ""
+        }],
+        url: savedReference.pageUrl || "",
+        artReference: savedReference,
+        related: true,
+        researchMethod: "from Mabel’s saved visual reference"
+      };
+      researchLog = researchLog.filter(function (entry) { return entry && entry.researchId !== queuedIdea.id; });
+      researchLog.unshift(referenceResearch);
+      researchLog = researchLog.slice(0, 30);
+      queuedIdea.lastResearchedAt = libraryStartedAt;
+      delete queuedIdea.cachedArtReference;
+      saveResearchLog();
+      saveResearchIdeas();
+      saveMabel();
+      updatePage();
+      redrawResearchReference(queuedIdea, savedReference, referenceResearch).catch(function (error) {
+        console.warn("Mabel could not finish this reference study.", error);
+      });
+      return;
+    }
     handleWander({ focusInterest: queuedIdea }).then(function (result) {
       if (result && result.related) {
         lastAutonomousResearchAt = Date.now();
@@ -4225,9 +4285,13 @@ async function loadVisitorBoard(options) {
     if (Array.isArray(cachedMessages)) renderVisitorBoardMessages(cachedMessages);
   } catch (error) {}
   let lastFetch = 0;
+  let lastAttempt = 0;
   try { lastFetch = Number(localStorage.getItem(visitorBoardLastFetchStorageKey)) || 0; } catch (error) {}
-  if (!options.force && Date.now() - lastFetch < 60 * 1000) return;
-  try { localStorage.setItem(visitorBoardLastFetchStorageKey, String(Date.now())); } catch (error) {}
+  try { lastAttempt = Number(localStorage.getItem(visitorBoardLastAttemptStorageKey)) || 0; } catch (error) {}
+  const attemptedTooRecently = Date.now() - lastAttempt < 15 * 1000;
+  const fetchedRecently = Date.now() - lastFetch < 60 * 1000;
+  if (!options.force && (attemptedTooRecently || fetchedRecently)) return;
+  try { localStorage.setItem(visitorBoardLastAttemptStorageKey, String(Date.now())); } catch (error) {}
   try {
     const response = await fetch(MABEL_BOARD_URL, { method: "GET", cache: "no-store" });
     if (!response.ok) {
@@ -4239,9 +4303,15 @@ async function loadVisitorBoard(options) {
     const messages = Array.isArray(data.messages) ? data.messages.slice(0, 50) : [];
     renderVisitorBoardMessages(messages);
     try { localStorage.setItem(visitorBoardCacheStorageKey, JSON.stringify(messages)); } catch (error) {}
+    try { localStorage.setItem(visitorBoardLastFetchStorageKey, String(Date.now())); } catch (error) {}
     if (visitorBoardStatus) visitorBoardStatus.textContent = "Notes from visitors appear here for everyone.";
   } catch (error) {
-    if (visitorBoardStatus) visitorBoardStatus.textContent = error && error.message ? error.message : "The noticeboard is resting for now. Please try again later.";
+    // A failed attempt must not be cached as a successful fetch. Keep any
+    // saved notes visible and let the visitor retry without waiting a minute.
+    try { localStorage.removeItem(visitorBoardLastFetchStorageKey); } catch (storageError) {}
+    if (visitorBoardStatus) visitorBoardStatus.textContent = error && error.message
+      ? error.message + " Saved notes remain visible; you can try again shortly."
+      : "The shared board couldn’t be reached from this browser. Saved notes remain visible; you can try again shortly.";
   }
 }
 
@@ -5212,14 +5282,16 @@ function queueArtworkReferenceResearch(message, options) {
   options = options || {};
   const subject = requestedArtworkDescriptionSubject(message);
   if (!subject || !shouldResearchArtworkReference(subject)) return null;
-  if (findSharedArtReference(subject)) return null;
+  const savedReference = findSharedArtReference(subject);
+  const requestId = "art-reference-" + normalizeInterestTitle(subject) + "-" + Date.now() + "-" + Math.floor(Math.random() * 100000);
   const lead = addResearchIdea({
-    id: "art-reference-" + normalizeInterestTitle(subject),
+    id: requestId,
     title: subject,
     question: "What does " + subject + " look like, and what details could help Mabel draw it more clearly?",
     searchTerm: subject,
     source: options.isGiftArtReference ? "exploration" : "conversation",
     grounded: true,
+    evidenceText: String(options.evidenceText || ("Draw " + subject + ". " + String(message || ""))),
     requestType: "art-reference",
     isGiftArtReference: options.isGiftArtReference === true,
     giftId: options.giftId || "",
@@ -5228,6 +5300,8 @@ function queueArtworkReferenceResearch(message, options) {
       : "Mabel was thinking about " + subject + " and wanted to explore it more creatively."
   });
   if (!lead) return null;
+  if (savedReference) lead.cachedArtReference = savedReference;
+  lead.lastResearchedAt = "";
   addFeedEntry({
     kind: "did",
     source: "visitor",
@@ -5403,7 +5477,8 @@ async function requestMabelArtwork(context, targetElement) {
     ? (context.comfortSubject || "Mabel beside her visitor")
     : requestedArtworkDescriptionSubject(context.message));
   const selfPortrait = requestedArtworkSubject(context.message) === "mabel";
-  const storedReference = !visitorPortrait && !context.comfortRequest && !selfPortrait
+  const storedReference = !visitorPortrait && !context.comfortRequest && !selfPortrait &&
+      (context.referenceRetry === true || source !== "visitor")
     ? findSharedArtReference(subjectForWorker)
     : null;
   let artwork = null;
@@ -5603,9 +5678,9 @@ function separateSparkMarker(value) {
     const parts = String(payload || "").split("|").map(function (part) {
       return part.replace(/^[*_~]+|[*_~]+$/g, "").trim();
     });
-    sparkTitle = (parts[0] || "").slice(0, 90);
-    sparkQuestion = (parts[1] || "").slice(0, 220);
-    sparkReason = (parts[2] || "").slice(0, 220);
+    sparkTitle = cleanSparkTitle(parts[0]);
+    sparkQuestion = cleanSparkField(parts[1], "question");
+    sparkReason = cleanSparkField(parts[2], "reason");
     sparkKind = /^hobby$/i.test(parts[3] || "") ? "hobby" : "";
     return "";
   }).replace(/\[\[\/?SPARK\]\]/gi, "").trim();
@@ -5638,6 +5713,22 @@ function separateSparkMarker(value) {
     }
   }
   return { text: text, sparkTitle: sparkTitle, sparkQuestion: sparkQuestion, sparkReason: sparkReason, sparkKind: sparkKind, desireText: desireText };
+}
+
+function cleanSparkTitle(value) {
+  const title = String(value || "").split("|")[0]
+    .replace(/\b(?:small question about (?:this |the )?hobby|why this caught (?:our|my|her) attention)\b[\s\S]*$/i, "")
+    .replace(/^\s*(?:a new curiosity caught mabel[’']s attention|a new hobby is taking root|mabel is curious about)\s*:\s*/i, "")
+    .replace(/^[*_~]+|[*_~]+$/g, "")
+    .replace(/[\s:;|—-]+$/, "")
+    .trim();
+  return title.slice(0, 90);
+}
+
+function cleanSparkField(value, kind) {
+  const text = String(value || "").trim();
+  if (!text || /^(?:small question about (?:this |the )?hobby|why this caught (?:our|my|her) attention|hobby)$/i.test(text)) return "";
+  return text.slice(0, kind === "question" ? 220 : 220);
 }
 
 function sparkFromMarker(parts, source, question) {
@@ -6870,7 +6961,7 @@ function isGroundedResearchTrigger(candidate) {
   if (!candidate || !candidate.title) return false;
   const source = normalizeInterestTitle(candidate.source || "");
   const trustedSources = new Set(["conversation", "visitor board", "discovery", "exploration", "research", "creative practice"]);
-  const evidenceText = String(candidate.evidenceText || "");
+  const evidenceText = String(candidate.evidenceText || candidate.originText || "");
   const ideaText = [candidate.title, candidate.question, candidate.reason].filter(Boolean).join(" ");
   if (candidate.grounded === true && trustedSources.has(source)) {
     return evidenceText.length > 0 && textSharesSpecificDetail(candidate.title, evidenceText);
@@ -7061,8 +7152,9 @@ function recordSpark(candidate) {
   if (!candidate || !candidate.title || !isGroundedResearchTrigger(candidate)) return;
   candidate = { ...candidate, grounded: true };
 
-  const title = String(candidate.title).trim().slice(0, 90);
-  const question = String(candidate.question || "What might Mabel discover about " + title + "?").trim().slice(0, 220);
+  const title = cleanSparkTitle(candidate.title);
+  if (!title) return;
+  const question = cleanSparkField(candidate.question, "question") || "What might Mabel discover about " + title + "?";
   const key = normalizeInterestTitle(title);
   if (!key) return;
 
@@ -7082,7 +7174,7 @@ function recordSpark(candidate) {
       id: candidate.id || "spark-" + timestamp,
       title: title,
       question: question,
-      reason: String(candidate.reason || "A thought caught Mabel’s attention.").slice(0, 220),
+      reason: cleanSparkField(candidate.reason, "reason") || "A thought caught Mabel’s attention.",
       source: candidate.source || "Mabel’s thoughts",
       originText: originText,
       originAt: originAt,
@@ -8165,12 +8257,7 @@ async function handleWander(options) {
         normalizeInterestTitle(item.title) === normalizeInterestTitle(focusInterest.ideaTitle || focusInterest.title);
     });
     if (researchedIdea) {
-      const usableArtReference = focusInterest.requestType === "art-reference" && research.artReference && research.artReference.imageUrl;
-      if (focusInterest.requestType === "art-reference" && !usableArtReference && (Number(researchedIdea.artReferenceAttempts) || 0) < 3) {
-        researchedIdea.lastResearchedAt = "";
-      } else {
-        researchedIdea.lastResearchedAt = research.at;
-      }
+      researchedIdea.lastResearchedAt = research.at;
       saveResearchIdeas();
     }
 
@@ -8606,6 +8693,8 @@ function startMabel() {
   });
   if (unfinishedReferenceRedraw) {
     const referenceIdea = researchIdeas.find(function (idea) {
+      return idea && idea.id === unfinishedReferenceRedraw.researchId;
+    }) || researchIdeas.find(function (idea) {
       return idea && normalizeInterestTitle(idea.title) === normalizeInterestTitle(unfinishedReferenceRedraw.focusQuestionTitle || unfinishedReferenceRedraw.focusTitle);
     });
     const referenceFocus = referenceIdea || {
@@ -8625,7 +8714,7 @@ function startMabel() {
   const pendingResearch = researchIdeas.filter(function (idea) {
     const hasSavedReference = idea && idea.requestType === "art-reference" && researchLog.some(function (entry) {
       return entry && entry.requestType === "art-reference" && entry.artReference && entry.artReference.imageUrl &&
-        normalizeInterestTitle(entry.focusQuestionTitle || entry.focusTitle) === normalizeInterestTitle(idea.title);
+        entry.researchId === idea.id;
     });
     return idea && ["research-follow-up", "art-reference"].includes(idea.requestType) && !idea.lastResearchedAt && !hasSavedReference;
   });
