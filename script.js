@@ -2228,14 +2228,18 @@ function addArtExhibitionVoteControl(artwork, container) {
   vote.setAttribute("aria-label", bondReady
     ? "Nominate " + (artwork.title || "this drawing") + " for the Daily Art Exhibition"
     : "Build a closer friendship to nominate a drawing for the Daily Art Exhibition");
+  const status = document.createElement("p");
+  status.className = "art-exhibition-nomination-status";
+  status.setAttribute("aria-live", "polite");
+  status.hidden = true;
   vote.addEventListener("click", function (event) {
     event.stopPropagation();
-    castArtExhibitionVote(artwork, vote);
+    castArtExhibitionVote(artwork, vote, status);
   });
-  container.appendChild(vote);
+  container.append(vote, status);
 }
 
-async function castArtExhibitionVote(artwork, button) {
+async function castArtExhibitionVote(artwork, button, status) {
   if (!artwork || Number(visitorProfile.bond) < 35) return;
   button.disabled = true;
   button.textContent = "Sending your nomination…";
@@ -2275,11 +2279,14 @@ async function castArtExhibitionVote(artwork, button) {
     const result = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(result.error || "Mabel couldn’t keep that nomination just now.");
     button.textContent = result.alreadyVoted ? "♡ Your nomination is already counted" : "♡ Nominated for today’s exhibition";
+    if (status) { status.hidden = false; status.textContent = result.alreadyVoted ? "Mabel already has your nomination for this drawing." : "Mabel has added your nomination to today’s exhibition choices."; }
     refreshSharedMabelBrain();
   } catch (error) {
     button.disabled = false;
     button.textContent = "♡ Try nominating again";
-    button.title = error && error.message || "";
+    const message = error && error.message || "The nomination could not be saved. Please try again.";
+    button.title = message;
+    if (status) { status.hidden = false; status.textContent = message; }
   }
 }
 
