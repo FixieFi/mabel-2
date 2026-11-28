@@ -3156,12 +3156,13 @@ async function handleBookUpload(event) {
     });
     const result = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(result.error || "Mabel couldn’t put that book on the shelf just now.");
-    if (status) status.textContent = result.alreadyAdded ? "That book is already waiting on Mabel’s shelf." : "“" + title + "” is on Mabel’s shared shelf. She’ll read a few pages soon.";
+    const reading = result.reading || {};
+    if (status) status.textContent = reading.read
+      ? "Mabel has read a few pages of “" + title + "” and left a thought on the shelf."
+      : result.alreadyAdded ? "That book is already on Mabel’s shared shelf."
+        : "“" + title + "” is on Mabel’s shared shelf. She’ll choose a reading moment soon.";
     form.reset();
-    if (!result.alreadyAdded) {
-      await startMabelDayOnVisit(true);
-      await refreshPrivateMailbox();
-    }
+    await refreshPrivateMailbox();
     await refreshSharedMabelBrain();
   } catch (error) {
     if (status) status.textContent = error && error.message ? error.message : "Mabel couldn’t read that PDF. Please try another text-based copy.";
@@ -3695,6 +3696,40 @@ function updateBrain() {
   }
 }
 
+let bakeCheckInProgress = false;
+
+async function maybeRequestMabelBake() {
+  if (!sharedMabelBrain || document.visibilityState !== "visible" || bakeCheckInProgress) return;
+  const bakingInterest = Array.isArray(sharedMabelBrain.interests) && sharedMabelBrain.interests.some(function (item) {
+    return item && item.kind === "hobby" && /\bbak(e|ing)\b/i.test(String(item.title || ""));
+  });
+  const pantry = sharedMabelBrain.baking && Array.isArray(sharedMabelBrain.baking.pantry)
+    ? sharedMabelBrain.baking.pantry : [];
+  if (!bakingInterest || pantry.length < 2) return;
+  const lastBakedAt = Date.parse(sharedMabelBrain.baking.lastBakedAt || "");
+  if (Number.isFinite(lastBakedAt) && Date.now() - lastBakedAt < 2 * 60 * 60 * 1000) return;
+  const throttleKey = "mabel-bake-check-v1";
+  let lastCheck = 0;
+  try { lastCheck = Number(localStorage.getItem(throttleKey)) || 0; } catch (error) {}
+  if (Date.now() - lastCheck < 60 * 60 * 1000) return;
+  bakeCheckInProgress = true;
+  try {
+    localStorage.setItem(throttleKey, String(Date.now()));
+    const response = await fetch(MABEL_BRAIN_URL, {
+      method: "POST",
+      headers: MABEL_LIFE_POST_HEADERS,
+      body: JSON.stringify({ kind: "bake" })
+    });
+    if (!response.ok) return;
+    const result = await response.json().catch(function () { return {}; });
+    if (result.baked) await refreshSharedMabelBrain();
+  } catch (error) {
+    // The next ordinary brain refresh can try again.
+  } finally {
+    bakeCheckInProgress = false;
+  }
+}
+
 async function refreshSharedMabelBrain() {
   if (sharedMabelBrainLoading) return;
   sharedMabelBrainLoading = true;
@@ -3789,6 +3824,7 @@ async function refreshSharedMabelBrain() {
   } finally {
     sharedMabelBrainLoading = false;
   }
+  window.setTimeout(maybeRequestMabelBake, 0);
 }
 
 function updateTodayView() {
