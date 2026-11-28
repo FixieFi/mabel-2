@@ -2056,3 +2056,118 @@ button#explore.explore-button:disabled {
   flex-wrap: wrap;
   gap: 0.65rem;
 }
+
+
+/* Visitor name choices and picture messages */
+.visitor-name-consent,
+.visitor-picture-card,
+.home-picture-frame-card {
+  margin: 1rem 0;
+  padding: 1rem 1.1rem;
+  border: 1px solid #d8c8a9;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #fffaf0, #f7f0e2);
+  color: #493b58;
+  box-shadow: 0 5px 16px rgba(78, 61, 87, 0.08);
+}
+
+.visitor-name-consent p,
+.visitor-picture-card p,
+.home-picture-frame-card p {
+  color: #51465d;
+  line-height: 1.55;
+}
+
+.visitor-name-consent-button,
+.visitor-picture-form button {
+  margin: 0.35rem 0.35rem 0.2rem 0;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid #836ca1;
+  border-radius: 999px;
+  background: #70558d;
+  color: #fffaf5;
+  font: inherit;
+  cursor: pointer;
+}
+
+.visitor-name-consent-button.secondary {
+  background: #fffaf0;
+  color: #624c79;
+}
+
+.visitor-picture-form {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.visitor-picture-form input[type="file"] {
+  max-width: 100%;
+  color: #51465d;
+}
+
+.visitor-picture-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  color: #51465d;
+  line-height: 1.45;
+}
+
+.visitor-picture-consent input {
+  margin-top: 0.25rem;
+  flex: 0 0 auto;
+}
+
+.home-picture-frame {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 1rem;
+}
+
+.home-picture-frame-item {
+  margin: 0;
+  padding: 0.75rem;
+  border: 8px solid #b99f76;
+  border-radius: 7px;
+  background: #fffdf7;
+  box-shadow: inset 0 0 0 2px #eadbbd, 0 4px 10px rgba(60, 43, 61, 0.12);
+}
+
+.home-picture-frame-item img,
+.postbox-picture-reply {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 3px;
+}
+
+.home-picture-frame-item img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  background: #f4eee3;
+}
+
+.home-picture-frame-item figcaption {
+  display: grid;
+  gap: 0.3rem;
+  padding-top: 0.65rem;
+  color: #51465d;
+}
+
+.postbox-picture-reply {
+  max-width: min(100%, 420px);
+  margin: 0.75rem 0;
+  border: 6px solid #c7ae84;
+  background: #fffdf7;
+}
+
+.interest-item p,
+.interest-reason,
+.interest-progress-note {
+  max-height: none;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
