@@ -2278,8 +2278,8 @@ async function castArtExhibitionVote(artwork, button, status) {
     });
     const result = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(result.error || "Mabel couldn’t keep that nomination just now.");
-    button.textContent = result.alreadyVoted ? "♡ Your nomination is already counted" : "♡ Nominated for today’s exhibition";
-    if (status) { status.hidden = false; status.textContent = result.alreadyVoted ? "Mabel already has your nomination for this drawing." : "Mabel has added your nomination to today’s exhibition choices."; }
+    button.textContent = result.alreadyNominated ? "♡ Your nomination is already counted" : "♡ Nominated for today’s exhibition";
+    if (status) { status.hidden = false; status.textContent = result.alreadyNominated ? "Mabel already has your nomination for this drawing." : "Mabel has added your nomination to today’s exhibition choices."; }
     refreshSharedMabelBrain();
   } catch (error) {
     button.disabled = false;
