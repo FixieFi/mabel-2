@@ -2217,21 +2217,54 @@ function vectorPathsForExhibition(artwork) {
     .slice(0, 24);
 }
 
+function exhibitionNominationArtworkId(artwork) {
+  return String(artwork && (artwork.id || artwork.at || (artwork.title || "drawing") + "-" + (artwork.seed || "")) || "drawing");
+}
+
+function exhibitionNominationStorageKey() {
+  const day = new Date().toISOString().slice(0, 10);
+  const visitorId = String(visitorProfile.visitorId || "this-browser");
+  return "mabel-exhibition-nominations-v1-" + day + "-" + visitorId;
+}
+
+function hasLocalExhibitionNomination(artworkId) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(exhibitionNominationStorageKey()) || "[]");
+    return Array.isArray(saved) && saved.includes(String(artworkId));
+  } catch (error) { return false; }
+}
+
+function rememberLocalExhibitionNomination(artworkId) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(exhibitionNominationStorageKey()) || "[]");
+    const ids = Array.isArray(saved) ? saved : [];
+    if (!ids.includes(String(artworkId))) ids.push(String(artworkId));
+    localStorage.setItem(exhibitionNominationStorageKey(), JSON.stringify(ids.slice(-60)));
+  } catch (error) {}
+}
+
 function addArtExhibitionVoteControl(artwork, container) {
   if (!container || !artwork) return;
   const bondReady = Number(visitorProfile.bond) >= 35;
+  const artworkId = exhibitionNominationArtworkId(artwork);
+  const alreadyNominated = hasLocalExhibitionNomination(artworkId);
   const vote = document.createElement("button");
   vote.type = "button";
   vote.className = "gallery-exhibition-vote";
-  vote.disabled = !bondReady;
-  vote.textContent = bondReady ? "♡ Nominate this drawing for the exhibition" : "Get to know Mabel to nominate";
-  vote.setAttribute("aria-label", bondReady
-    ? "Nominate " + (artwork.title || "this drawing") + " for the Daily Art Exhibition"
-    : "Build a closer friendship to nominate a drawing for the Daily Art Exhibition");
+  vote.disabled = !bondReady || alreadyNominated;
+  vote.textContent = !bondReady
+    ? "Get to know Mabel to nominate"
+    : alreadyNominated ? "♡ Nomination accepted" : "♡ Nominate this drawing for the exhibition";
+  vote.setAttribute("aria-label", !bondReady
+    ? "Build a closer friendship to nominate a drawing for the Daily Art Exhibition"
+    : alreadyNominated
+      ? "Your nomination for " + (artwork.title || "this drawing") + " has been accepted for the Daily Art Exhibition"
+      : "Nominate " + (artwork.title || "this drawing") + " for the Daily Art Exhibition");
   const status = document.createElement("p");
   status.className = "art-exhibition-nomination-status";
   status.setAttribute("aria-live", "polite");
-  status.hidden = true;
+  status.hidden = !alreadyNominated;
+  if (alreadyNominated) status.textContent = "Your nomination has been accepted for today’s exhibition.";
   vote.addEventListener("click", function (event) {
     event.stopPropagation();
     castArtExhibitionVote(artwork, vote, status);
@@ -2250,7 +2283,7 @@ async function castArtExhibitionVote(artwork, button, status) {
         : "visitor-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
       saveVisitorProfile();
     }
-    const artworkId = String(artwork.id || artwork.at || artwork.title + "-" + (artwork.seed || ""));
+    const artworkId = exhibitionNominationArtworkId(artwork);
     const payload = {
       kind: "exhibition-nomination-vote",
       visitorId: visitorProfile.visitorId,
@@ -2278,8 +2311,10 @@ async function castArtExhibitionVote(artwork, button, status) {
     });
     const result = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(result.error || "Mabel couldn’t keep that nomination just now.");
-    button.textContent = result.alreadyNominated ? "♡ Your nomination is already counted" : "♡ Nominated for today’s exhibition";
-    if (status) { status.hidden = false; status.textContent = result.alreadyNominated ? "Mabel already has your nomination for this drawing." : "Mabel has added your nomination to today’s exhibition choices."; }
+    rememberLocalExhibitionNomination(artworkId);
+    button.disabled = true;
+    button.textContent = result.alreadyNominated ? "♡ Nomination already accepted" : "♡ Nomination accepted";
+    if (status) { status.hidden = false; status.textContent = result.alreadyNominated ? "Your nomination is already counted in today’s exhibition choices." : "Your nomination has been accepted for today’s exhibition."; }
     refreshSharedMabelBrain();
   } catch (error) {
     button.disabled = false;
