@@ -2112,3 +2112,12 @@ button#explore.explore-button:disabled {
   overflow-wrap: anywhere;
   text-overflow: clip;
 }
+
+
+.art-exhibition-nomination-status {
+  margin: 0.35rem 0 0;
+  color: #5b456f;
+  font-size: 0.92rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
