@@ -3701,7 +3701,7 @@ let bakeCheckInProgress = false;
 async function maybeRequestMabelBake() {
   if (!sharedMabelBrain || document.visibilityState !== "visible" || bakeCheckInProgress) return;
   const bakingInterest = Array.isArray(sharedMabelBrain.interests) && sharedMabelBrain.interests.some(function (item) {
-    return item && item.kind === "hobby" && /\\bbak(e|ing)\\b/i.test(String(item.title || ""));
+    return item && item.kind === "hobby" && /\bbak(e|ing)\b/i.test(String(item.title || ""));
   });
   const pantry = sharedMabelBrain.baking && Array.isArray(sharedMabelBrain.baking.pantry)
     ? sharedMabelBrain.baking.pantry : [];
