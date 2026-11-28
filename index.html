@@ -189,6 +189,13 @@
     <div id="treasure-box" class="bindle-card treasure-box-card">
       <p class="bindle-empty">Nothing has found its way into the treasure box yet.</p>
     </div>
+    <section class="home-picture-frame-card" aria-labelledby="home-picture-frame-title">
+      <h3 id="home-picture-frame-title">Pictures Mabel chose to frame</h3>
+      <p class="bindle-intro">A picture joins her home only when it truly catches her interest and its sender agrees.</p>
+      <div id="home-picture-frame" class="home-picture-frame">
+        <p class="bindle-empty">No pictures are framed at home just yet.</p>
+      </div>
+    </section>
     <h3>Things she has used or moved on from</h3>
     <div id="bindle-history" class="bindle-card bindle-history-card">
       <p class="bindle-empty">Nothing has left Mabel’s bindle yet.</p>
@@ -448,6 +455,17 @@
       <section id="postbox" class="tab-panel">
         <h2>Visitor’s postbox</h2>
         <p class="day-intro">A little place for questions and drawings Mabel has left for you.</p>
+        <section class="visitor-picture-card" aria-labelledby="visitor-picture-title">
+          <h3 id="visitor-picture-title">Send Mabel a picture</h3>
+          <p>She’ll look closely and leave her reply here. You can send one picture each day. If she would like to frame it at home, it will be shared with other visitors only if you agree below.</p>
+          <form id="visitor-picture-form" class="visitor-picture-form">
+            <label for="visitor-picture-file">Choose a JPEG or PNG</label>
+            <input id="visitor-picture-file" type="file" accept="image/jpeg,image/png" required>
+            <label class="visitor-picture-consent"><input id="visitor-picture-display-consent" type="checkbox"> I’m happy for this picture to appear in Mabel’s shared home if she chooses to keep it.</label>
+            <button id="visitor-picture-send" type="submit">Send Mabel a picture</button>
+          </form>
+          <p id="visitor-picture-status" aria-live="polite"></p>
+        </section>
         <ul id="mabel-postbox" class="postbox-list" aria-live="polite"></ul>
       </section>
 
