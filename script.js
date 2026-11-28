@@ -774,7 +774,6 @@ async function handleVisitorPictureSubmit(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const fileInput = document.getElementById("visitor-picture-file");
-  const consent = document.getElementById("visitor-picture-display-consent");
   const button = document.getElementById("visitor-picture-send");
   const status = document.getElementById("visitor-picture-status");
   const file = fileInput && fileInput.files && fileInput.files[0];
@@ -792,7 +791,6 @@ async function handleVisitorPictureSubmit(event) {
         visitorId: identity.visitorId,
         visitorNumber: identity.visitorNumber,
         image,
-        mayDisplay: Boolean(consent && consent.checked)
       })
     });
     const result = await response.json().catch(function () { return {}; });
@@ -802,42 +800,10 @@ async function handleVisitorPictureSubmit(event) {
     if (status) status.textContent = "Mabel has looked at your picture. Her reply will arrive in your postbox.";
     updateVisitorPictureAvailability();
     await refreshPrivateMailbox();
-    if (result.kept) await refreshSharedMabelBrain();
   } catch (error) {
     if (status) status.textContent = error && error.message || "Mabel couldn’t look at that picture just now. Please try again.";
     if (button) button.disabled = false;
   }
-}
-
-function updateHomePictures() {
-  const frame = document.getElementById("home-picture-frame");
-  if (!frame) return;
-  frame.replaceChildren();
-  const pictures = sharedMabelBrain && Array.isArray(sharedMabelBrain.homePictures) ? sharedMabelBrain.homePictures : [];
-  if (!pictures.length) {
-    const empty = document.createElement("p");
-    empty.className = "bindle-empty";
-    empty.textContent = "No pictures are framed at home just yet.";
-    frame.appendChild(empty);
-    return;
-  }
-  pictures.slice(0, 12).forEach(function (picture) {
-    const figure = document.createElement("figure");
-    figure.className = "home-picture-frame-item";
-    const image = document.createElement("img");
-    image.src = picture.imageUrl;
-    image.alt = picture.caption || picture.title || "A picture Mabel chose to frame";
-    image.loading = "lazy";
-    figure.appendChild(image);
-    const caption = document.createElement("figcaption");
-    const title = document.createElement("strong");
-    title.textContent = picture.title || "A picture Mabel kept";
-    const detail = document.createElement("span");
-    detail.textContent = picture.reason || picture.caption || "";
-    caption.append(title, detail);
-    figure.appendChild(caption);
-    frame.appendChild(figure);
-  });
 }
 
 function updateMabelPostbox() {
@@ -4006,7 +3972,6 @@ async function refreshSharedMabelBrain() {
       updateInterests();
       updateMindTopics();
       updateCrafting();
-      updateHomePictures();
       updateArtExhibition();
       window.setTimeout(maybeRequestMabelReading, 0);
     }

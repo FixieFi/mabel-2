@@ -16,7 +16,6 @@ const DEFAULT_STATE = {
   crafting: { skillLevel: 0, materials: [], projects: [], artInspirations: [], lastIdeaAt: null },
   baking: { skillLevel: 0, pantry: [], treats: [], lastBakedAt: null, lastCheckAt: null },
   sharedBindle: { items: [], history: [], treasureBox: [] },
-  homePictures: [],
   coding: { skillLevel: 0, projects: [], lastAttemptAt: null, lastCreatedAt: null },
   wishes: [],
   fears: [],
@@ -298,7 +297,6 @@ async function loadState(env) {
   state.sharedBindle.treasureBox = Array.isArray(state.sharedBindle.treasureBox)
     ? state.sharedBindle.treasureBox.filter(item => item && typeof item.id === "string" && typeof item.name === "string").slice(0, 30)
     : [];
-  state.homePictures = Array.isArray(state.homePictures) ? state.homePictures.filter(item => item && typeof item.id === "string" && typeof item.title === "string").slice(0, 12) : [];
   state.coding = state.coding && typeof state.coding === "object" ? state.coding : structuredClone(DEFAULT_STATE.coding);
   state.coding.skillLevel = Math.max(0, Math.min(5, Number(state.coding.skillLevel) || 0));
   state.coding.projects = Array.isArray(state.coding.projects) ? state.coding.projects.filter(item => item && typeof item.title === "string" && typeof item.code === "string").slice(0, 12) : [];
@@ -1464,7 +1462,7 @@ async function runMabelLife(env, startingState, suppliedReading) {
   }
 }
 
-async function handleVisitorPicture(data, env, request) {
+async function handleVisitorPicture(data, env) {
   const visitorId = cleanText(data.visitorId, 100);
   const imageData = typeof data.image === "string" ? data.image : "";
   const match = imageData.match(/^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/);
@@ -1485,57 +1483,26 @@ async function handleVisitorPicture(data, env, request) {
   try {
     const vision = await env.AI.run(VISION_MODEL, {
       messages: [
-        { role: "system", content: "You are Mabel, a thoughtful mouse replying to one picture a visitor has sent. Describe only what is visibly present. Do not identify real people, infer sensitive traits, or invent a story about the image. Reply directly to what you see in one warm, specific sentence. Then decide whether it genuinely catches your curiosity enough to keep a framed copy in your shared home. Return only JSON: {\"reply\":\"one sentence to the visitor\",\"caption\":\"short factual caption\",\"title\":\"short frame title\",\"keep\":true or false,\"reason\":\"brief why it caught your eye\"}. Keep must be true only when the picture is especially meaningful or interesting to you." },
-        { role: "user", content: "Look carefully at this picture and tell the visitor what caught your eye. You may choose to keep it only if the image is genuinely special to you." }
+        { role: "system", content: "You are Mabel, a thoughtful mouse replying to one picture a visitor has sent. Describe only what is visibly present. Do not identify real people, infer sensitive traits, or invent a story about the image. Reply directly to what you see in one warm, specific sentence. Return only JSON: {\"reply\":\"one sentence to the visitor\",\"caption\":\"short factual description of the picture\"}." },
+        { role: "user", content: "Look carefully at this picture and tell the visitor what caught your eye." }
       ],
       image: imageData,
-      max_tokens: 240,
+      max_tokens: 180,
       temperature: 0.55
     });
     const parsed = extractJson(vision?.response) || {};
     const reply = cleanText(parsed.reply, 500, cleanText(vision?.response, 500, "I looked closely at your picture and found one little detail that stayed with me."));
     const caption = cleanText(parsed.caption, 220, "A picture Mabel looked at with care.");
-    const title = cleanText(parsed.title, 90, "A visitor’s picture");
-    const reason = cleanText(parsed.reason, 260);
-    let kept = false;
-    let imageUrl = "";
-    const consentToDisplay = data.mayDisplay === true;
-    if (parsed.keep === true && consentToDisplay && env.MABEL_PICTURES) {
-      const key = "home/" + day + "/" + makeId(visitorId) + "/" + crypto.randomUUID() + ".jpg";
-      const base64 = match[2];
-      const binary = atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-      const contentType = match[1] === "png" ? "image/png" : "image/jpeg";
-      await env.MABEL_PICTURES.put(key, bytes, { httpMetadata: { contentType } });
-      imageUrl = new URL("/mabel-picture/" + key, request.url).href;
-      const state = await loadState(env);
-      state.homePictures.unshift({ id: makeId(key), title, caption, reason, imageUrl, objectKey: key, visitorNumber: cleanVisitorNumber(data.visitorNumber), at: new Date().toISOString() });
-      const oldPictures = state.homePictures.slice(12);
-      state.homePictures = state.homePictures.slice(0, 12);
-      await Promise.all(oldPictures.map(item => item.objectKey ? env.MABEL_PICTURES.delete(item.objectKey).catch(() => {}) : Promise.resolve()));
-      await saveState(env, state);
-      kept = true;
-    }
-    const noteText = kept
-      ? reply
-      : reply + (parsed.keep === true && !consentToDisplay
-        ? " I’ll keep the memory of it just between us."
-        : (parsed.keep === true && consentToDisplay && !env.MABEL_PICTURES
-          ? " I would have liked to frame it, but my shared picture frame isn’t connected yet."
-          : ""));
     await addPrivateMailboxNote(env, visitorId, {
       id: "picture-" + crypto.randomUUID(),
       kind: "picture-response",
-      title: kept ? "Mabel framed your picture" : "Mabel looked at your picture",
-      text: noteText,
+      title: "Mabel replied to your picture",
+      text: reply,
       pictureCaption: caption,
-      imageUrl: kept ? imageUrl : "",
-      at: new Date().toISOString(),
-      sharedHomePicture: kept
+      at: new Date().toISOString()
     });
     await mabelStorePut(env, limitKey, JSON.stringify({ day, used: true, processingAt: null }));
-    return jsonResponse({ ok: true, reply: noteText, kept, imageUrl, caption });
+    return jsonResponse({ ok: true, reply, caption });
   } catch (error) {
     await mabelStorePut(env, limitKey, JSON.stringify({ day, used: false, processingAt: null }));
     return jsonResponse({ error: "Mabel couldn’t finish looking at that picture just now. You can try again later." }, 503);
@@ -2254,14 +2221,6 @@ export default {
     if (url.pathname === "/owner-ko-fi-pick") {
       return handleOwnerKoFiPick(request, env);
     }
-    if (url.pathname.startsWith("/mabel-picture/") && request.method === "GET") {
-      if (!env.MABEL_PICTURES) return jsonResponse({ error: "Mabel’s picture frame is not connected yet." }, 503);
-      const key = decodeURIComponent(url.pathname.slice("/mabel-picture/".length));
-      if (!/^home\/[0-9-]+\/[a-z0-9-]+\/[a-f0-9-]+\.jpg$/i.test(key)) return jsonResponse({ error: "That framed picture could not be found." }, 404);
-      const picture = await env.MABEL_PICTURES.get(key);
-      if (!picture) return jsonResponse({ error: "That framed picture could not be found." }, 404);
-      return new Response(picture.body, { headers: { "Content-Type": picture.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*" } });
-    }
     if (url.pathname === "/mabel-brain" && request.method === "POST") {
       return handleSharedWorldEvent(request, env);
     }
@@ -2283,7 +2242,6 @@ export default {
           drawingPractice: state.drawingPractice,
           baking: state.baking,
           sharedBindle: state.sharedBindle,
-          homePictures: state.homePictures,
           coding: state.coding,
           wishes: state.wishes,
           fears: state.fears,
