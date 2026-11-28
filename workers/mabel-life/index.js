@@ -13,7 +13,7 @@ const DEFAULT_STATE = {
   memories: [],
   interests: [],
   crafting: { skillLevel: 0, materials: [], projects: [], artInspirations: [], lastIdeaAt: null },
-  baking: { skillLevel: 0, pantry: [], treats: [], lastBakedAt: null },
+  baking: { skillLevel: 0, pantry: [], treats: [], lastBakedAt: null, lastCheckAt: null },
   sharedBindle: { items: [], history: [] },
   coding: { skillLevel: 0, projects: [], lastAttemptAt: null, lastCreatedAt: null },
   wishes: [],
@@ -1693,8 +1693,16 @@ async function handleSharedWorldEvent(request, env) {
     if (!saved) return jsonResponse({ error: "Mabel could not keep that hobby yet." }, 400);
     state.currentThread = saved.id;
   } else if (kind === "bake") {
+    const lastCheck = Date.parse(state.baking.lastCheckAt || "");
+    if (Number.isFinite(lastCheck) && Date.now() - lastCheck < 30 * 60 * 1000) {
+      return jsonResponse({ ok: true, baked: false, reason: "recent-check" });
+    }
+    state.baking.lastCheckAt = new Date().toISOString();
     const baked = maybeBakeTreat(state);
-    if (!baked) return jsonResponse({ ok: true, baked: false, reason: "not-ready" });
+    if (!baked) {
+      await saveState(env, state);
+      return jsonResponse({ ok: true, baked: false, reason: "not-ready" });
+    }
     state.lastLifeUpdate = new Date().toISOString();
     await saveState(env, state);
     return jsonResponse({ ok: true, baked: true, treat: state.baking.treats[0], needs: state.needs, lifeLog: state.lifeLog.slice(0, 3) });
