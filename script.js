@@ -3156,12 +3156,13 @@ async function handleBookUpload(event) {
     });
     const result = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(result.error || "Mabel couldn’t put that book on the shelf just now.");
-    if (status) status.textContent = result.alreadyAdded ? "That book is already waiting on Mabel’s shelf." : "“" + title + "” is on Mabel’s shared shelf. She’ll read a few pages soon.";
+    const reading = result.reading || {};
+    if (status) status.textContent = reading.read
+      ? "Mabel has read a few pages of “" + title + "” and left a thought on the shelf."
+      : result.alreadyAdded ? "That book is already on Mabel’s shared shelf."
+        : "“" + title + "” is on Mabel’s shared shelf. She’ll choose a reading moment soon.";
     form.reset();
-    if (!result.alreadyAdded) {
-      await startMabelDayOnVisit(true);
-      await refreshPrivateMailbox();
-    }
+    await refreshPrivateMailbox();
     await refreshSharedMabelBrain();
   } catch (error) {
     if (status) status.textContent = error && error.message ? error.message : "Mabel couldn’t read that PDF. Please try another text-based copy.";
