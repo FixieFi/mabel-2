@@ -1376,6 +1376,8 @@ async function handleSharedWorldEvent(request, env) {
       const finding = note.summary ? " " + note.summary : "";
       const action = "At the Library, Mabel researched “" + (note.query || topic) + "”." + source;
       recordLifeAction(state, action, finding.trim() || "She followed a question that had caught her attention.", note.at, "research");
+      state.lifeLog[0].topic = topic;
+      state.lifeLog[0].query = note.query || topic;
       state.activity = "back from the Library";
       state.thought = cleanText(note.summary, 220, "I found something interesting about " + topic + ".");
       state.lastLifeUpdate = note.at;
