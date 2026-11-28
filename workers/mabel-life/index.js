@@ -1513,7 +1513,7 @@ async function handleSharedWorldEvent(request, env) {
   let data;
   try { data = await request.json(); } catch { return jsonResponse({ error: "A small world event is needed." }, 400); }
   const state = await loadState(env);
-  const kind = cleanText(data.kind, 24);
+  const kind = cleanText(data.kind, 40);
   if (kind === "visitor-picture") {
     return handleVisitorPicture(data, env, request);
   } else if (kind === "shared-treasure-box") {
