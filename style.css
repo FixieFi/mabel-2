@@ -2060,8 +2060,7 @@ button#explore.explore-button:disabled {
 
 /* Visitor name choices and picture messages */
 .visitor-name-consent,
-.visitor-picture-card,
-.home-picture-frame-card {
+.visitor-picture-card {
   margin: 1rem 0;
   padding: 1rem 1.1rem;
   border: 1px solid #d8c8a9;
@@ -2072,8 +2071,7 @@ button#explore.explore-button:disabled {
 }
 
 .visitor-name-consent p,
-.visitor-picture-card p,
-.home-picture-frame-card p {
+.visitor-picture-card p {
   color: #51465d;
   line-height: 1.55;
 }
@@ -2103,63 +2101,6 @@ button#explore.explore-button:disabled {
 .visitor-picture-form input[type="file"] {
   max-width: 100%;
   color: #51465d;
-}
-
-.visitor-picture-consent {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  color: #51465d;
-  line-height: 1.45;
-}
-
-.visitor-picture-consent input {
-  margin-top: 0.25rem;
-  flex: 0 0 auto;
-}
-
-.home-picture-frame {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 1rem;
-}
-
-.home-picture-frame-item {
-  margin: 0;
-  padding: 0.75rem;
-  border: 8px solid #b99f76;
-  border-radius: 7px;
-  background: #fffdf7;
-  box-shadow: inset 0 0 0 2px #eadbbd, 0 4px 10px rgba(60, 43, 61, 0.12);
-}
-
-.home-picture-frame-item img,
-.postbox-picture-reply {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  border-radius: 3px;
-}
-
-.home-picture-frame-item img {
-  width: 100%;
-  max-height: 220px;
-  object-fit: contain;
-  background: #f4eee3;
-}
-
-.home-picture-frame-item figcaption {
-  display: grid;
-  gap: 0.3rem;
-  padding-top: 0.65rem;
-  color: #51465d;
-}
-
-.postbox-picture-reply {
-  max-width: min(100%, 420px);
-  margin: 0.75rem 0;
-  border: 6px solid #c7ae84;
-  background: #fffdf7;
 }
 
 .interest-item p,
