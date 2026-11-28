@@ -93,15 +93,35 @@ function privateMailboxKey(visitorId) {
   return "mabel-private-mailbox-v1:" + makeId(visitorId).slice(0, 100);
 }
 
+async function mabelStoreGet(env, key) {
+  if (!env.VISITOR_BOARD_DB) return env.MABEL_STATE.get(key);
+  const row = await env.VISITOR_BOARD_DB.prepare("SELECT value FROM mabel_kv WHERE key = ?").bind(key).first();
+  if (row && typeof row.value === "string") return row.value;
+  const legacy = await env.MABEL_STATE.get(key);
+  if (typeof legacy === "string") {
+    await mabelStorePut(env, key, legacy);
+    return legacy;
+  }
+  return null;
+}
+
+async function mabelStorePut(env, key, value) {
+  if (!env.VISITOR_BOARD_DB) return env.MABEL_STATE.put(key, value);
+  await env.VISITOR_BOARD_DB.prepare(
+    "INSERT INTO mabel_kv (key, value, updated_at) VALUES (?, ?, ?) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+  ).bind(String(key), String(value), new Date().toISOString()).run();
+}
+
 async function addPrivateMailboxNote(env, visitorId, note) {
   if (!visitorId || !note || !note.id) return;
   const key = privateMailboxKey(visitorId);
   let notes = [];
-  try { notes = JSON.parse(await env.MABEL_STATE.get(key) || "[]"); } catch { notes = []; }
+  try { notes = JSON.parse(await mabelStoreGet(env, key) || "[]"); } catch { notes = []; }
   if (!Array.isArray(notes)) notes = [];
   if (notes.some(item => item && item.id === note.id)) return;
   notes.unshift(note);
-  await env.MABEL_STATE.put(key, JSON.stringify(notes.slice(0, 40)));
+  await mabelStorePut(env, key, JSON.stringify(notes.slice(0, 40)));
 }
 
 function makeId(value) {
@@ -147,10 +167,10 @@ function cleanExhibitionArtwork(raw) {
     source,
     title,
     description: source === "visitor-nominated"
-      ? "A reference study of " + cleanText(raw.subject, 60, title) + ", nominated by a visitor."
+      ? "A drawing of " + cleanText(raw.subject, 60, title) + ", nominated by a visitor."
       : "A little drawing Mabel chose for today’s exhibition.",
     exhibitionReason: cleanText(raw.exhibitionReason, 220, source === "visitor-nominated"
-      ? "A visitor nominated this study after Mabel returned to the subject with a visual reference."
+      ? "A visitor nominated this drawing for today’s exhibition."
       : cleanText(raw.inspirationTitle, 100)
         ? "Mabel chose this because a thought about " + cleanText(raw.inspirationTitle, 100) + " stayed with her."
         : "She was especially pleased with the colours and little details in this one."),
@@ -180,9 +200,11 @@ function refreshArtExhibitionWorks(exhibition) {
       ? (item.at || selectedAt)
       : selectedAt;
     if (!item.exhibitionReason) {
-      item.exhibitionReason = item.inspirationTitle
-        ? "Mabel chose this because a thought about " + item.inspirationTitle + " stayed with her."
-        : "She was especially pleased with the colours and little details in this one.";
+      item.exhibitionReason = item.source === "visitor-nominated"
+        ? "A visitor nominated this drawing for today’s exhibition."
+        : item.inspirationTitle
+          ? "Mabel chose this because a thought about " + item.inspirationTitle + " stayed with her."
+          : "She was especially pleased with the colours and little details in this one.";
     }
   });
   exhibition.works = selected.map(({ score, votedBy, ...item }) => item);
@@ -206,7 +228,7 @@ function addArtExhibitionCandidate(state, raw) {
 }
 
 async function loadState(env) {
-  const saved = await env.MABEL_STATE.get(MABEL_KEY);
+  const saved = await mabelStoreGet(env, MABEL_KEY);
   let state = structuredClone(DEFAULT_STATE);
   if (saved) {
     try {
@@ -312,7 +334,7 @@ async function loadState(env) {
 }
 
 async function saveState(env, state) {
-  await env.MABEL_STATE.put(MABEL_KEY, JSON.stringify(state));
+  await mabelStorePut(env, MABEL_KEY, JSON.stringify(state));
 }
 
 function remember(state, text, kind) {
@@ -751,13 +773,13 @@ async function getEveningReading(state, env) {
     if (Number.isFinite(lastReadAt) && Date.now() - lastReadAt < 4 * 60 * 60 * 1000) return null;
     const lastAttemptAt = Date.parse(state.lastReadingAttemptAt || "");
     if (Number.isFinite(lastAttemptAt) && Date.now() - lastAttemptAt < 10 * 60 * 1000) return null;
-    const fullText = await env.MABEL_STATE.get("mabel-book-text:" + book.id);
+    const fullText = await mabelStoreGet(env, "mabel-book-text:" + book.id);
     if (!fullText) continue;
     const start = Math.max(0, Number(book.progress) || 0);
     const passage = fullText.slice(start, start + 1800);
     if (!passage) continue;
     let provider = null;
-    try { provider = JSON.parse(await env.MABEL_STATE.get("mabel-book-provider:" + book.id) || "null"); } catch { provider = null; }
+    try { provider = JSON.parse(await mabelStoreGet(env, "mabel-book-provider:" + book.id) || "null"); } catch { provider = null; }
     return { book, passage, start, end: Math.min(fullText.length, start + passage.length), today, provider };
   }
   return null;
@@ -1368,8 +1390,8 @@ async function handleSharedWorldEvent(request, env) {
     const visitorId = cleanText(data.visitorId, 100);
     const visitorNumber = cleanVisitorNumber(data.visitorNumber);
     const book = { id, title, status: "waiting", progress: 0, totalLength: text.length, notes: [], addedAt: new Date().toISOString(), readCount: 0, visitorNumber };
-    await env.MABEL_STATE.put("mabel-book-text:" + id, text);
-    if (visitorId && visitorNumber) await env.MABEL_STATE.put("mabel-book-provider:" + id, JSON.stringify({ visitorId, visitorNumber }));
+    await mabelStorePut(env, "mabel-book-text:" + id, text);
+    if (visitorId && visitorNumber) await mabelStorePut(env, "mabel-book-provider:" + id, JSON.stringify({ visitorId, visitorNumber }));
     state.readingBooks.unshift(book);
     const wish = state.wishes.find(item => makeId(item.title) === makeId(title) && item.type === "book");
     if (wish) { wish.status = "supplied"; wish.bookId = id; }
@@ -1427,14 +1449,14 @@ async function handleSharedWorldEvent(request, env) {
     const bond = Math.max(0, Number(data.bond) || 0);
     if (!visitorId || bond < 35) return jsonResponse({ error: "A closer friendship with Mabel is needed before voting." }, 403);
     const candidate = state.artExhibition.candidates.find(item => item && item.id === artworkId);
-    if (!candidate) return jsonResponse({ error: "That drawing is not in today’s exhibition shortlist." }, 404);
+    if (!candidate || !state.artExhibition.works.some(item => item && item.id === artworkId)) {
+      return jsonResponse({ error: "That drawing is not in today’s exhibition." }, 404);
+    }
     candidate.votedBy = Array.isArray(candidate.votedBy) ? candidate.votedBy : [];
-    if (candidate.votedBy.includes(visitorId)) return jsonResponse({ ok: true, alreadyVoted: true });
+    if (candidate.votedBy.includes(visitorId)) return jsonResponse({ ok: true, alreadyVoted: true, votes: candidate.votes || 0 });
     candidate.votedBy.push(visitorId);
     candidate.votedBy = candidate.votedBy.slice(-200);
     candidate.votes = Math.max(0, Number(candidate.votes) || 0) + 1;
-    candidate.score = (Number(candidate.score) || 0) + 0.75;
-    state.artExhibition.candidates.sort((a, b) => b.score - a.score || Date.parse(b.at) - Date.parse(a.at));
     refreshArtExhibitionWorks(state.artExhibition);
     await saveState(env, state);
     return jsonResponse({ ok: true, votes: candidate.votes });
@@ -1445,10 +1467,14 @@ async function handleSharedWorldEvent(request, env) {
     const bond = Math.max(0, Number(data.bond) || 0);
     const supplied = data.artwork && typeof data.artwork === "object" ? data.artwork : {};
     if (!visitorId || bond < 35) return jsonResponse({ error: "A closer friendship with Mabel is needed before nominating a drawing." }, 403);
-    if (supplied.referenceRetry !== true || !cleanText(supplied.subject, 80)) {
-      return jsonResponse({ error: "Only a finished reference study can be nominated this way." }, 400);
+    if (!cleanText(supplied.title, 100) && !cleanText(supplied.subject, 80)) {
+      return jsonResponse({ error: "A finished drawing needs a title before it can be nominated." }, 400);
     }
-    const artwork = cleanExhibitionArtwork({ ...supplied, source: "visitor-nominated" });
+    const artwork = cleanExhibitionArtwork({
+      ...supplied,
+      subject: cleanText(supplied.subject, 80, cleanText(supplied.title, 80, "a little drawing")),
+      source: "visitor-nominated"
+    });
     if (!artwork || !artwork.vectorPaths.length) {
       return jsonResponse({ error: "That reference drawing is missing its finished artwork." }, 400);
     }
@@ -1877,6 +1903,44 @@ async function runMabelReading(env) {
   return { ok: true, read: true, book: reading.book.title };
 }
 
+async function handleOwnerKoFiPick(request, env) {
+  if (request.method !== "POST") return jsonResponse({ error: "This owner page only accepts a passcode." }, 405);
+  if (!env.MABEL_ADMIN_PASSWORD) return jsonResponse({ error: "The owner passcode is not configured yet." }, 503);
+  let data;
+  try { data = await request.json(); } catch { return jsonResponse({ error: "Please enter the owner passcode." }, 400); }
+  const supplied = typeof data?.password === "string" ? data.password : "";
+  const expected = String(env.MABEL_ADMIN_PASSWORD);
+  let difference = supplied.length ^ expected.length;
+  const length = Math.max(supplied.length, expected.length);
+  for (let i = 0; i < length; i += 1) difference |= (supplied.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
+  if (!supplied || difference !== 0) return jsonResponse({ error: "That passcode didn’t open Mabel’s private art note." }, 401);
+
+  const state = await loadState(env);
+  const today = artExhibitionDayOf();
+  const works = state.artExhibition && state.artExhibition.dayOf === today && Array.isArray(state.artExhibition.works)
+    ? state.artExhibition.works
+    : [];
+  const candidates = Array.isArray(state.artExhibition?.candidates) ? state.artExhibition.candidates : [];
+  const winner = works
+    .filter(item => Number(item.votes) > 0)
+    .sort((a, b) => Number(b.votes) - Number(a.votes) ||
+      Number(candidates.find(candidate => candidate.id === b.id)?.score || 0) -
+      Number(candidates.find(candidate => candidate.id === a.id)?.score || 0))[0] || null;
+  const response = winner
+    ? jsonResponse({
+        ok: true,
+        dayOf: today,
+        artwork: winner,
+        caption: "Mabel’s daily art pick: “" + cleanText(winner.title, 100, "A little drawing") + "”. " +
+          (winner.source === "visitor-nominated"
+            ? "Mabel’s visitors chose this drawing as today’s Ko-fi favourite."
+            : cleanText(winner.exhibitionReason, 220, cleanText(winner.description, 240, "Mabel chose this for today’s exhibition.")))
+      })
+    : jsonResponse({ ok: true, dayOf: today, artwork: null, caption: "" });
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1891,6 +1955,9 @@ export default {
       });
     }
 
+    if (url.pathname === "/owner-ko-fi-pick") {
+      return handleOwnerKoFiPick(request, env);
+    }
     if (url.pathname === "/mabel-brain" && request.method === "POST") {
       return handleSharedWorldEvent(request, env);
     }
@@ -1926,7 +1993,7 @@ export default {
       const visitorId = cleanText(url.searchParams.get("visitorId"), 100);
       if (!visitorId) return jsonResponse({ error: "A visitor identity is needed." }, 400);
       let notes = [];
-      try { notes = JSON.parse(await env.MABEL_STATE.get(privateMailboxKey(visitorId)) || "[]"); } catch { notes = []; }
+      try { notes = JSON.parse(await mabelStoreGet(env, privateMailboxKey(visitorId)) || "[]"); } catch { notes = []; }
       return jsonResponse({ notes: Array.isArray(notes) ? notes.slice(0, 40) : [] });
     }
     if (url.pathname === "/mabel-state" && request.method === "GET") {
