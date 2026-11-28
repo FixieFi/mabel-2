@@ -610,6 +610,33 @@ function maybeTakeRest(state) {
   return true;
 }
 
+function berryVariety(name) {
+  const value = String(name || "").toLowerCase();
+  if (/\bblueberr(?:y|ies)\b/.test(value)) return { singular: "blueberry", plural: "blueberries" };
+  if (/\bblackberr(?:y|ies)\b/.test(value)) return { singular: "blackberry", plural: "blackberries" };
+  if (/\braspberr(?:y|ies)\b/.test(value)) return { singular: "raspberry", plural: "raspberries" };
+  if (/\bstrawberr(?:y|ies)\b/.test(value)) return { singular: "strawberry", plural: "strawberries" };
+  if (/\bcranberr(?:y|ies)\b/.test(value)) return { singular: "cranberry", plural: "cranberries" };
+  if (/\belderberr(?:y|ies)\b/.test(value)) return { singular: "elderberry", plural: "elderberries" };
+  if (/\bred currants?\b/.test(value)) return { singular: "redcurrant", plural: "redcurrants" };
+  if (/\bblack currants?\b/.test(value)) return { singular: "blackcurrant", plural: "blackcurrants" };
+  return { singular: "berry", plural: "berries" };
+}
+
+function personalizeBakedRecipe(recipe, supplies) {
+  const berrySupply = supplies.find(item => item && item.ingredient === "berries");
+  if (!berrySupply) return recipe;
+  const variety = berryVariety(berrySupply.name);
+  const replaceBerry = value => String(value || "").replace(/\b(?:blueberries|blueberry|blackberries|blackberry|raspberries|raspberry|strawberries|strawberry|cranberries|cranberry|elderberries|elderberry|redcurrants?|blackcurrants?|berries|berry)\b/gi, match =>
+    /(?:ies|s)$/.test(match.toLowerCase()) ? variety.plural : variety.singular
+  );
+  return {
+    ...recipe,
+    title: replaceBerry(recipe.title),
+    description: replaceBerry(recipe.description).replace(/\bfruit\b/gi, variety.plural)
+  };
+}
+
 function maybeBakeTreat(state) {
   const hobby = state.interests.find(item => item && item.kind === "hobby" && /\bbak(e|ing)\b/i.test(String(item.title || "")));
   // Food is a fullness score: low food means she is hungry, which can motivate baking.
@@ -662,6 +689,8 @@ function maybeBakeTreat(state) {
   }).find(item => item.supplies.length >= 2 && item.supplies.every(Boolean));
   if (!selected) return false;
   const at = new Date().toISOString();
+  const recipe = personalizeBakedRecipe(selected.recipe, selected.supplies);
+  const treatTitle = recipe.title;
   const ingredientNames = selected.supplies.map(item => item.name);
   const ids = new Set(selected.supplies.map(item => item.id));
   state.sharedBindle.items = Array.isArray(state.sharedBindle.items) ? state.sharedBindle.items : [];
@@ -680,8 +709,8 @@ function maybeBakeTreat(state) {
   state.baking.skillLevel = Math.min(5, (Number(state.baking.skillLevel) || 0) + 1);
   state.baking.lastBakedAt = at;
   state.baking.treats.unshift({
-    id: "bake-" + Date.now(), title: selected.recipe.title,
-    description: selected.recipe.description, ingredients: ingredientNames, at,
+    id: "bake-" + Date.now(), title: treatTitle,
+    description: recipe.description, ingredients: ingredientNames, at,
     skillLevel: state.baking.skillLevel
   });
   state.baking.treats = state.baking.treats.slice(0, 20);
@@ -691,11 +720,11 @@ function maybeBakeTreat(state) {
   hobby.level = Math.min(5, 1 + Math.floor((state.baking.skillLevel - 1) / 3));
   hobby.stage = hobby.pull > 0.75 ? "pursuing" : "growing";
   hobby.events = Array.isArray(hobby.events) ? hobby.events : [];
-  hobby.events.unshift({ at, text: "Mabel baked and ate " + selected.recipe.title.toLowerCase() + " from " + ingredientNames.join(" and ") + "." });
+  hobby.events.unshift({ at, text: "Mabel baked and ate " + treatTitle.toLowerCase() + " from " + ingredientNames.join(" and ") + "." });
   hobby.events = hobby.events.slice(0, 12);
-  state.activity = "baking and eating " + selected.recipe.title.toLowerCase();
+  state.activity = "baking and eating " + treatTitle.toLowerCase();
   state.thought = "That little treat has taken the edge off my hunger. I wonder what I can bake next.";
-  const actionText = "Mabel baked and ate " + selected.recipe.title.toLowerCase() + ".";
+  const actionText = "Mabel baked and ate " + treatTitle.toLowerCase() + ".";
   recordLifeAction(state, actionText, "She had an appetite and already had " + ingredientNames.join(" and ") + " in the pantry.", at);
   remember(state, actionText + " She used " + ingredientNames.join(" and ") + ".", "baking");
   return true;
@@ -1513,7 +1542,7 @@ async function handleSharedWorldEvent(request, env) {
   let data;
   try { data = await request.json(); } catch { return jsonResponse({ error: "A small world event is needed." }, 400); }
   const state = await loadState(env);
-  const kind = cleanText(data.kind, 24);
+  const kind = cleanText(data.kind, 40);
   if (kind === "visitor-picture") {
     return handleVisitorPicture(data, env, request);
   } else if (kind === "shared-treasure-box") {
