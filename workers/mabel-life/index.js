@@ -50,9 +50,9 @@ function isHobbyTrait(value) {
     /\b(?:enjoys?|likes?|loves?|hobby|skill|practices?|practises?|interest in|learning to|talent for)\b/i.test(text);
 }
 
-function recordLifeAction(state, text, why, at = new Date().toISOString()) {
+function recordLifeAction(state, text, why, at = new Date().toISOString(), kind = "did") {
   state.lifeLog = Array.isArray(state.lifeLog) ? state.lifeLog : [];
-  state.lifeLog.unshift({ id: "life-" + Date.parse(at) + "-" + Math.floor(Math.random() * 100000), at, kind: "did", text: cleanText(text, 220), why: cleanText(why, 260) });
+  state.lifeLog.unshift({ id: "life-" + Date.parse(at) + "-" + Math.floor(Math.random() * 100000), at, kind: cleanText(kind, 24, "did"), text: cleanText(text, 220), why: cleanText(why, 260) });
   state.lifeLog = state.lifeLog.slice(0, 40);
 }
 
@@ -1365,6 +1365,21 @@ async function handleSharedWorldEvent(request, env) {
     };
     state.researchNotes.unshift(note);
     state.researchNotes = state.researchNotes.slice(0, 40);
+    const recentDuplicate = (state.lifeLog || []).some(item =>
+      item && item.kind === "research" &&
+      makeId(item.topic || "") === makeId(topic) &&
+      makeId(item.query || "") === makeId(note.query || topic) &&
+      Date.now() - Date.parse(item.at || "") < 60 * 60 * 1000
+    );
+    if (!recentDuplicate) {
+      const source = note.sourceTitle ? " She explored “" + note.sourceTitle + "”." : "";
+      const finding = note.summary ? " " + note.summary : "";
+      const action = "At the Library, Mabel researched “" + (note.query || topic) + "”." + source;
+      recordLifeAction(state, action, finding.trim() || "She followed a question that had caught her attention.", note.at, "research");
+      state.activity = "back from the Library";
+      state.thought = cleanText(note.summary, 220, "I found something interesting about " + topic + ".");
+      state.lastLifeUpdate = note.at;
+    }
     const related = state.researchNotes.filter(item => makeId(item.topic) === makeId(topic));
     const bookClue = /\b(book|novel|chronicle|story|author|novelist|chapter|literary|read(?:ing)?)\b/i.test([topic, note.query, note.summary, note.sourceTitle].join(" "));
     if (related.length >= 2 && bookClue) {
@@ -1710,6 +1725,18 @@ async function handleSharedWorldEvent(request, env) {
     }
   } else if (kind === "exploration") {
     const names = Array.isArray(data.finds) ? data.finds.map(name => cleanText(name, 100)).filter(Boolean).slice(0, 3) : [];
+    const eventId = cleanText(data.eventId, 140);
+    state.appliedExplorationEvents = Array.isArray(state.appliedExplorationEvents) ? state.appliedExplorationEvents.slice(-200) : [];
+    if (eventId && state.appliedExplorationEvents.includes(eventId)) return jsonResponse({ ok: true, duplicate: true });
+    if (eventId) state.appliedExplorationEvents.push(eventId);
+    if (names.length) {
+      const findList = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names[0];
+      const at = new Date().toISOString();
+      recordLifeAction(state, "Mabel went on a wander and found " + findList + ".", "The shared day caught a glimpse of her small discoveries.", at);
+      state.activity = "back from a wander";
+      state.thought = "I wonder what these discoveries might turn out to be.";
+      state.lastLifeUpdate = at;
+    }
     for (const name of names) {
       addFoundMaterial(state, name);
       const skill = practiceSkillForObject(name);
