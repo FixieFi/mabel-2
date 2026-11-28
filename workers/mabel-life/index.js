@@ -1932,7 +1932,9 @@ async function handleOwnerKoFiPick(request, env) {
         dayOf: today,
         artwork: winner,
         caption: "Mabel’s daily art pick: “" + cleanText(winner.title, 100, "A little drawing") + "”. " +
-          cleanText(winner.description, 240, cleanText(winner.exhibitionReason, 220, "Chosen by Mabel’s visitors for today’s exhibition."))
+          (winner.source === "visitor-nominated"
+            ? "Mabel’s visitors chose this drawing as today’s Ko-fi favourite."
+            : cleanText(winner.exhibitionReason, 220, cleanText(winner.description, 240, "Mabel chose this for today’s exhibition.")))
       })
     : jsonResponse({ ok: true, dayOf: today, artwork: null, caption: "" });
   response.headers.set("Cache-Control", "no-store");
